@@ -198,7 +198,7 @@ def upstream(listen):
     """Where a reverse proxy on this server sends requests for public_listen listen (host:port): listen itself, or,
     where it takes all of this computer's addresses (0.0.0.0, [::]), which no request can be sent to, this computer's
     own address on the same port. That is 127.0.0.1, also for [::] where this server's sockets take IPv4 on an IPv6
-    address (server.Listener turns IPV6_V6ONLY off there), as a server can be without IPv6's ::1; [::1] where they
+    address (listener.Listener turns IPV6_V6ONLY off there), as a server can be without IPv6's ::1; [::1] where they
     cannot."""
     host, _, port = listen.rpartition(":")
     try:

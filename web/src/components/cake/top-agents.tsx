@@ -118,7 +118,10 @@ export function AgentBars({ agents, metric, intent }: { agents: AgentNumbers[]; 
         <XAxis type="number" hide /><YAxis type="category" dataKey="name" width={room.names} interval={0} tickLine={false} axisLine={false} tick={<AgentTick avatars={avatars} />} />
         <ChartTooltip content={<ChartTooltipContent hideLabel={false} formatter={(_value, _name, item) => <TooltipValue label={label} shown={item.payload.shown} />} />} />
         {/* a shape of its own, drawn as the default one, makes recharts keep a bar 0 long, and its label "—" */}
-        <Bar dataKey="value" fill="var(--color-value)" radius={minimal ? MINIMAL_BAR_RADIUS : 4} shape={<Rectangle />}><LabelList dataKey="shown" position="right" className="fill-foreground font-bold" /></Bar>
+        {/* drawn at once, the first time and whenever its data changes: no animation (DESIGN.md §8) */}
+        <Bar dataKey="value" fill="var(--color-value)" radius={minimal ? MINIMAL_BAR_RADIUS : 4} shape={<Rectangle />} isAnimationActive={false}>
+          <LabelList dataKey="shown" position="right" className="fill-foreground font-bold" />
+        </Bar>
       </BarChart>
     </ChartContainer>
   ) : <CardEmpty text={intent === ALL ? WORDS.noAgentSessionsInRange : WORDS.intent.noAgentSessions} />

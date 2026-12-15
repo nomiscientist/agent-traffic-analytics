@@ -30,10 +30,10 @@ COMPOSE_FILE = os.path.join(ROOT, "docker-compose.yml")
 SERVICE_FILE = os.path.join(ROOT, "deploy", "cake.service")
 
 # How SERVER.md's systemd steps add AgentCake's site to Caddy: the dated copy of the package's Caddyfile that they save
-# first, AgentCake's Caddyfile beside it, and the line at its top that imports AgentCake's. Each manual's uninstall
+# first, AgentCake's Caddyfile beside it, and the line at its end that imports AgentCake's. Each manual's uninstall
 # removes all three.
 CADDY_INSTALL = re.compile(r"^sudo install -m 644 deploy/Caddyfile (/etc/caddy/\S+)$", re.M)
-CADDY_IMPORT = re.compile(r"^sudo sed -i '1i (import \S+)' /etc/caddy/Caddyfile$", re.M)
+CADDY_IMPORT = re.compile(r"^sudo sed -i '\$a (import \S+)' /etc/caddy/Caddyfile$", re.M)
 CADDY_COPY = re.compile(r"^sudo cp -p /etc/caddy/Caddyfile (/etc/caddy/Caddyfile\.\S+)\$\(date \+%F\)$", re.M)
 # A command that deletes, removes or disables something, at the start of a code block's line or of inline code.
 DESTRUCTIVE = re.compile(r"(?:sudo )?(?:rm|userdel|deluser|apt(?:-get)? (?:purge|remove|autoremove)|"

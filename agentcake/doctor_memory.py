@@ -2,9 +2,10 @@
 made (/api/health's memory: liveness.status).
 
     lines(health, c) -> list   [] when the server did not answer, is an AgentCake before 0.6.6, or runs where its
-                               memory is not measured (off Linux); else one line: a WARN when its watch restarted it
-                               in the last recent_days days, or when it holds warn_share of its limit
-                               (data/liveness.json); else a pass
+                               memory is not measured (off Linux); else one line: a WARN while its background work
+                               waits after restarts in a row (memory's hold, restart_loop.py: until when), when its
+                               watch restarted it in the last recent_days days, or when it holds warn_share of its
+                               limit (data/liveness.json); else a pass
 """
 import datetime
 
@@ -23,6 +24,10 @@ def lines(health, c):
     cfg = load("data/liveness.json")
     used, most = facts["used_bytes"], facts["limit_bytes"]
     info = text("doctor_memory_info", used=_mb(used), limit=_mb(most))
+    hold = facts.get("hold")
+    if isinstance(hold, dict) and type(hold.get("until_ms")) is int:
+        return [(text("doctor_memory"), WARN, text("doctor_memory_held", count=hold.get("restarts"),
+                                                   when=_clock(hold["until_ms"], c), info=info))]
     since = now_ms() - cfg["recent_days"] * MS_PER_DAY
     recent = [entry for entry in facts.get("restarts") or [] if (entry.get("at_ms") or 0) >= since]
     if recent:

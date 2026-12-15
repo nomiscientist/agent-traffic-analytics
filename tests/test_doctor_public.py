@@ -84,15 +84,12 @@ class ServerMode(unittest.TestCase):
         if not CERTIFICATES.available:
             raise unittest.SkipTest("no openssl command to make the test certificates with")
         cls.cake = CakeServer(trust_lb=True)
+        cls.addClassCleanup(cls.cake.remove)
         cls.environment = mock.patch.dict(os.environ, {"CAKE_HOME": cls.cake.home})
         cls.environment.start()
+        cls.addClassCleanup(cls.environment.stop)
         os.environ.pop("CAKE_PORT", None)
         config.save_user(site_domain=SITE_DOMAIN, public_url=cls.public_url)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.environment.stop()
-        cls.cake.remove()
 
     def front(self, platform, certificate=None):
         server = Front(certificate or CERTIFICATES.site, self.cake.public_port, platform)

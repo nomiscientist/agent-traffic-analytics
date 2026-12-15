@@ -2,8 +2,9 @@
 """Build a release of AgentCake (we build it, people download what we built).
 
     python3 -I tools/release.py refresh
-        Refresh the lists that ship with AgentCake (needs the internet), in this working tree, and write Cloudflare's
-        ranges from them into deploy/Caddyfile. Read the summary and `git diff`, run the tests, update the dates in
+        Refresh the lists that ship with AgentCake (needs the internet), in this working tree, write Cloudflare's
+        ranges from them into deploy/Caddyfile, and name in the Dockerfile the digest Docker Hub serves for its base
+        image's tag (python:3.14-slim) today. Read the summary and `git diff`, run the tests, update the dates in
         THIRD_PARTY.md, and commit before building.
 
     python3 -I tools/release.py build [--out <folder>] [--tag v<version>]
@@ -24,7 +25,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tools.releasing import build, bundled_lists, caddyfile, checksums  # noqa: E402  (the repository goes on sys.path first)
+# The repository goes on sys.path first, so these imports come after it (E402).
+from tools.releasing import base_image, build, bundled_lists, caddyfile, checksums  # noqa: E402
 from tools.releasing.settings import ReleaseError, load  # noqa: E402
 
 
@@ -49,7 +51,8 @@ def print_summary(summary):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Build a release of AgentCake.")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("refresh", help="refresh the shipped lists (online), to review and commit")
+    commands.add_parser("refresh", help="refresh the shipped lists and the base image's digest (online), to review "
+                                        "and commit")
     build_command = commands.add_parser("build", help="build the release of HEAD into an empty folder")
     build_command.add_argument("--out", help="the folder to write into (default: dist/ in the repository)")
     build_command.add_argument("--tag", help="refuse unless this tag is v<version>")
@@ -62,6 +65,10 @@ def main(argv=None):
             wrote = caddyfile.refresh(ROOT, settings)
             print(f"release: {settings['caddyfile']['file']}: Cloudflare's ranges "
                   + ("written from the lists" if wrote else "are the lists' already"))
+            moved = base_image.refresh(ROOT, settings)
+            image, digest = base_image.named(ROOT, settings)
+            print(f"release: {settings['base_image']['file']}: base image {image}@{digest} "
+                  + ("(the digest Docker Hub serves now)" if moved else "(Docker Hub serves the same)"))
             return 0
         out_dir = os.path.abspath(args.out or os.path.join(ROOT, settings["out_dir"]))
         print_summary(build.build(ROOT, out_dir, tag=args.tag))

@@ -89,6 +89,13 @@ class SiteCertificates:
         if not self.available:
             return
         self.folder = tempfile.mkdtemp(prefix="cake-test-site-tls-")
+        try:
+            self._make()
+        except BaseException:  # no test gets them to remove: the folder goes before the error does
+            self.remove()
+            raise
+
+    def _make(self):
         none = "authorityKeyIdentifier = none\n" if adds_key_id_unasked() else ""
         self._write("openssl.cnf", OPENSSL_CONFIG.format(host=HOST, other=OTHER_HOST, no_key_id=none))
         self._write("index.txt", "")

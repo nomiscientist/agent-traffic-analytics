@@ -37,6 +37,7 @@ BESIDE_THE_PACKAGE = {
     "bin/agentcake": "running AgentCake from the folder (INSTALL.md)",
     "deploy/Caddyfile": "Caddy in front of AgentCake on its own subdomain (docker-compose.yml, SERVER.md)",
     "deploy/cake.service": "systemd (SERVER.md)",
+    "deploy/compose.caddyfile": "Compose's Caddy: its global options, then deploy/Caddyfile (docker-compose.yml)",
     "docker-compose.yml": "AgentCake and Caddy on a server, `docker compose up -d` (SERVER.md)",
     "docs/Caddyfile.example": "Caddy's log lines that `agentcake logs import` reads (SERVER.md)",
     "docs/FAQ.md": "answers to common questions (README.md)",

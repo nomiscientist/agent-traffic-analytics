@@ -170,7 +170,7 @@
       }
     },
     "PlaceSource": {
-      "description": "Where visitors' country, region and city come from: none (AgentCake on this computer sees no visitor addresses), missing (a server whose city database is not downloaded yet) or database (DB-IP's IP to City Lite).",
+      "description": "Where visitors' country, region and city come from: none (AgentCake on this computer sees no visitor addresses, and Windows isn't a server), missing (a server whose city database is not downloaded yet) or database (DB-IP's IP to City Lite).",
       "enum": ["none", "missing", "database"]
     },
     "Places": {

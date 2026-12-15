@@ -198,16 +198,17 @@ def _authority(request):
 
 
 def _split_target(target):
-    """(path, query or None) of an origin-form or absolute-form request target."""
+    """(path, query or None) of an origin-form or absolute-form request target. Its errors do not hold the target: a
+    check's facts keep them (webbotauth's "unrebuildable" detail), and a query is kept nowhere."""
     if target.startswith("/"):
         path, mark, query = target.partition("?")
         return path, (query if mark else None)
     try:
         parts = urllib.parse.urlsplit(target)
     except ValueError as error:  # an unclosed IPv6 bracket, say: a target no signature base can hold
-        raise ComponentError(f"the request target {target!r} cannot be read") from error
+        raise ComponentError("the request target cannot be read") from error
     if not (parts.scheme and parts.netloc):
-        raise ComponentError(f"the request target {target!r} has no path")
+        raise ComponentError("the request target has no path")
     return parts.path, (parts.query if "?" in target else None)
 
 

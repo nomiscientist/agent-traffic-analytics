@@ -18,19 +18,31 @@
 # the host's network it is the server's 127.0.0.1. The public listener binds what the public_listen setting says;
 # EXPOSE names its port as SERVER.md sets it up.
 #
+# The image is reproducible bit for bit: built from the same release folder as .github/workflows/image.yml builds it
+# (with the BuildKit release it pins, its labels, BuildKit's provenance off, the release's time as SOURCE_DATE_EPOCH,
+# which is the time of every file in the folder, and rewrite-timestamp, into an OCI image), each platform's image is
+# the same on any day and any machine. So the base image is named by its digest, which
+# `python3 -I tools/release.py refresh` moves to the newest python:3.14-slim before each release, and each stage
+# declares SOURCE_DATE_EPOCH, so that its RUN steps see that time as well: pip then writes bytecode checked by hash
+# rather than by the time it ran, and useradd dates the account's password on the release's day. Without
+# SOURCE_DATE_EPOCH (`docker compose build`) the build runs as before. SERVER.md ("AgentCake's image") says how to
+# rebuild the published image and compare.
+#
 # Modelled on PostHog 1.0.0's production.Dockerfile and .dockerignore (github.com/PostHog/posthog, tag 1.0.0, commit
 # ab887730, MIT): a python -slim image, one process, one exposed port, an allow-listed build context.
 
-ARG PYTHON_IMAGE=python:3.14-slim
+ARG PYTHON_IMAGE=python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 
 # The wheel is installed in a stage of its own, so the final image does not carry the wheel file. It is installed by
 # its file name: the file, checked against SHA256SUMS, is the version pin, and pip refuses two versions at once.
 FROM ${PYTHON_IMAGE} AS install
+ARG SOURCE_DATE_EPOCH
 COPY dist/ /tmp/wheels/
 RUN python3 -m pip install --no-cache-dir --no-index --no-deps --disable-pip-version-check --root-user-action=ignore \
         --no-warn-script-location --prefix=/install /tmp/wheels/agentcake-*.whl
 
 FROM ${PYTHON_IMAGE}
+ARG SOURCE_DATE_EPOCH
 # A fixed user id, so that a host folder can be handed to the container: chown 10001:10001 <folder>.
 ARG CAKE_UID=10001
 ARG PUBLIC_PORT=8080

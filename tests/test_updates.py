@@ -6,12 +6,13 @@ A fake clock and fake downloads stand in for the date and the network: the lists
 test_lists_build's small world, the city database from geo_fixtures; a guard notes every connection that would leave
 this computer. Checks: on by default, on a computer and on a server; what is due (the lists a month after their last
 success, counted from the day they were built, so a new release's lists are fresh; on a server the city database at
-once while there is none, else a month after it was downloaded or last found current; nothing while the setting is
-off; a part that failed waits about a day, restarts included); a run keeps what is in use when it fails, records when
-and how it went and counts the failed runs in a row; two updates never run at once; the daily loop waits a random
-moment first, then a day between checks, and a check that raises doesn't end it. Off, a check opens no connection;
-on, the downloads ask only the addresses in sources.json and geo.json, through fake downloads and through the real
-ones (refused by the guard); `agentcake lists update` records its run the same way.
+once while there is none, else a month after it was downloaded or last found current; nothing while the setting is off;
+a part that failed waits about a day, restarts included, but a server's first city database far less:
+test_updates_retry.py); a run keeps what is in use when it fails, records when and how it went and counts the failed
+runs in a row; two updates never run at once; the daily loop waits a random moment first, then a day between checks,
+and a check that raises doesn't end it. Off, a check opens no connection; on, the downloads ask only the addresses in
+sources.json and geo.json, through fake downloads and through the real ones (refused by the guard); `agentcake lists
+update` records its run the same way.
 """
 import contextlib
 import datetime
@@ -132,15 +133,18 @@ class Due(ScratchHome):
     def test_on_this_computer_the_city_database_is_never_due(self):
         self.assertNotIn(updates.PLACES, updates.due(self.cfg(), BUNDLED_BUILT + 3 * EVERY))
 
+    @geo_fixtures.server_only
     def test_on_a_server_without_a_city_database_it_is_due_at_once(self):
         self.assertEqual(updates.due(self.cfg(**SERVER), BUNDLED_BUILT + DAY), [updates.PLACES])
 
+    @geo_fixtures.server_only
     def test_a_city_database_is_due_a_month_after_it_was_downloaded(self):
         geo_fixtures.install(geoip.user_folder())  # downloaded at geo_fixtures.NOW
         c = self.cfg(**SERVER)
         self.assertNotIn(updates.PLACES, updates.due(c, geo_fixtures.NOW + EVERY - DAY))
         self.assertIn(updates.PLACES, updates.due(c, geo_fixtures.NOW + EVERY))
 
+    @geo_fixtures.server_only
     def test_a_city_database_found_current_counts_as_a_success(self):
         geo_fixtures.install(geoip.user_folder())  # this month's, downloaded at geo_fixtures.NOW
         c, checked = self.cfg(**SERVER), geo_fixtures.NOW + 10 * DAY
@@ -158,7 +162,8 @@ class Due(ScratchHome):
     def test_a_city_database_that_failed_waits_while_the_lists_are_still_due(self):
         c, failed = self.cfg(**SERVER), BUNDLED_BUILT + EVERY
         updates.run(updates.AUTO, c, failed, [updates.PLACES], self.fetchers(places_fetch=unreachable_places))
-        self.assertEqual(updates.due(c, failed + DAY / 24), [updates.LISTS])
+        waiting = failed + datetime.timedelta(seconds=AUTO["missing_retry"]["first_s"] - 1)  # test_updates_retry.py
+        self.assertEqual(updates.due(c, waiting), [updates.LISTS])
 
 
 class Run(ScratchHome):
@@ -188,6 +193,7 @@ class Run(ScratchHome):
         updates.run(updates.AUTO, c, at, [updates.LISTS], self.fetchers())
         self.assertEqual((updates.status(c)["failures"], updates.status(c)["failing"]), (0, False))
 
+    @geo_fixtures.server_only
     def test_a_city_database_that_fails_fails_the_run_while_the_lists_are_updated(self):
         record = updates.run(updates.AUTO, self.cfg(**SERVER), BUNDLED_BUILT + EVERY, list(updates.PARTS),
                              self.fetchers(places_fetch=unreachable_places))
@@ -291,7 +297,7 @@ class Serve(unittest.TestCase):
                 mock.patch.object(server, "stop_on_signals"), \
                 mock.patch.object(server.maintenance, "start", return_value=upkeep), \
                 mock.patch.object(updates, "start", return_value=checks) as started, \
-                contextlib.redirect_stdout(io.StringIO()):
+                mock.patch.object(server.warm, "start"), contextlib.redirect_stdout(io.StringIO()):
             server.serve()
         started.assert_called_once_with()
         self.assertTrue(checks.is_set() and upkeep.is_set())
@@ -319,6 +325,7 @@ class Network(ScratchHome):
         self.assertEqual((guard.outside, guard.local), ([], []))
         self.assertIsNone(updates.status(c)["last"])
 
+    @geo_fixtures.server_only
     def test_on_the_downloads_ask_only_the_addresses_in_sources_and_geo(self):
         c = self.cfg(**SERVER)
         lists_fetch, places_fetch = Recorder(fetcher(world(self.sources))), Recorder(city_database)
@@ -332,6 +339,7 @@ class Network(ScratchHome):
         # the signers are botscent's registry (fetched from GitHub, as sources.json says) and sources.json's own
         self.assertLessEqual(hosts(asked), self.allowed_hosts(self.sources, lists.current().signer_hosts()))
 
+    @geo_fixtures.server_only
     def test_on_the_real_downloads_reach_only_the_hosts_sources_and_geo_name(self):
         if any(urllib.request.getproxies().get(scheme) for scheme in ("http", "https")):
             self.skipTest("a proxy is set: the downloads would connect to it")

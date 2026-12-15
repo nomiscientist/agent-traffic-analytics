@@ -1,15 +1,20 @@
 """The deploy files read the way the programs that run them read them, for test_server_docs.py and
 test_deploy_route.py: deploy/cake.service as systemd reads it, the Dockerfile as Docker does, docker-compose.yml as a
-YAML document, and deploy/Caddyfile as Caddy's lexer splits it. Neither systemd, Docker, Compose nor Caddy is needed.
+YAML document, and deploy/Caddyfile and deploy/compose.caddyfile as Caddy's lexer splits them. Neither systemd,
+Docker, Compose nor Caddy is needed.
 
     caddyfile_directives(path) -> the Caddyfile as a list of Directive(tokens, block): a line's tokens split on white
         space (a token that starts with # comments out the rest of the line); a line that ends in { opens the block of
-        its directive, a line holding only } closes it. Quotes, heredocs and snippets are not read: deploy/Caddyfile
-        has none.
+        its directive, a line holding only } closes it. Quotes, heredocs and snippets are not read: neither file has
+        any.
     directives(found, *head) -> the directives of a list whose tokens start with head.
     caddyfile() -> the parts SERVER.md describes, read from those directives.
+    agentcake_proxies(site) -> {"cloudflare": ..., "others": ...}: the reverse_proxy of each of the two ways AgentCake's
+        site passes a request on.
     server_settings() -> {setting: value}: what the home page's "On a server" tab tells the server to set
         (data/api.en.json setup_server.settings).
+    minimum_caddies(text) -> {(major, minor, patch)}: each "Caddy X.Y.Z or newer" a text says, or "Caddy X.Y or
+        newer" (patch 0), as SERVER.md once wrote it.
 """
 import configparser
 import itertools
@@ -24,10 +29,12 @@ UNIT_FILE = os.path.join(ROOT, "deploy", "cake.service")
 DOCKERFILE = os.path.join(ROOT, "Dockerfile")
 DOCKERIGNORE = os.path.join(ROOT, ".dockerignore")
 COMPOSE_FILE = os.path.join(ROOT, "docker-compose.yml")
-CADDYFILE = os.path.join(ROOT, "deploy", "Caddyfile")
+CADDYFILE = os.path.join(ROOT, "deploy", "Caddyfile")  # AgentCake's sites: Compose's Caddy and the owner's import it
+COMPOSE_CADDYFILE = os.path.join(ROOT, "deploy", "compose.caddyfile")  # Compose's Caddy: its global options, the import
 API_WORDS = os.path.join(ROOT, "agentcake", "data", "api.en.json")
 YAML_KEY = re.compile(r"^([\w.-]+|\"[^\"]*\"|'[^']*'):(?:\s+(.*))?$")
 COMMENT = re.compile(r"(^|\s)#.*")  # a comment of YAML and of the Caddyfile: a # at the start or after a space
+MINIMUM_CADDY = re.compile(r"\bCaddy (\d+)\.(\d+)(?:\.(\d+))? or newer")
 
 
 def unit_file():
@@ -133,10 +140,11 @@ def mounts(service):
 Directive = namedtuple("Directive", "tokens block")
 
 
-def caddyfile_directives(path=CADDYFILE):
+def caddyfile_directives(path=CADDYFILE, text=None):
+    """The directives of the Caddyfile at path, or of text."""
     top = []
     open_blocks = [top]
-    for number, line in enumerate(read(path).splitlines(), 1):
+    for number, line in enumerate((read(path) if text is None else text).splitlines(), 1):
         tokens = list(itertools.takewhile(lambda token: not token.startswith("#"), line.split()))
         if not tokens:
             continue
@@ -162,6 +170,15 @@ def directives(found, *head):
     return [d for d in found if d.tokens[:len(head)] == head]
 
 
+BYTE_UNITS = {"": 1, "B": 1, "KB": 10 ** 3, "MB": 10 ** 6, "KIB": 2 ** 10, "MIB": 2 ** 20}  # go-humanize's ParseBytes
+
+
+def caddy_bytes(value):
+    """A size as the Caddyfile reads it (go-humanize's ParseBytes): 1MB is 10**6 bytes, 1MiB is 2**20."""
+    number, unit = re.fullmatch(r"(\d+)\s*([A-Za-z]*)", value).groups()
+    return int(number) * BYTE_UNITS[unit.upper()]
+
+
 def _lines(found, depth=0):
     """The directives as the text of their lines, blocks indented: a block's text without comments."""
     for directive in found:
@@ -169,30 +186,53 @@ def _lines(found, depth=0):
         yield from _lines(directive.block or [], depth + 1)
 
 
-def caddyfile():
-    """deploy/Caddyfile, the parts SERVER.md describes: the global options' text, the site's address, the paths it
-    forwards, where to, its header_up lines as {name: value, or None for a header it removes}, and whether the site
-    answers 404 to everything else. The proxy is `reverse_proxy @matcher upstream`, or `reverse_proxy upstream` in a
-    `handle @matcher` block; everything else is a `respond 404` of the site, or of its `handle` without a matcher."""
-    found = caddyfile_directives()
-    options = next(d for d in found if d.tokens == ())
-    site = next(d for d in found if d.tokens != ())
-    handles = directives(site.block, "handle")
-    holders = [site] + [h for h in handles if len(h.tokens) == 2]
-    (holder, proxy), = [(h, p) for h in holders for p in directives(h.block, "reverse_proxy")]
-    matcher, upstream = (holder.tokens[1], proxy.tokens[1]) if holder is not site else proxy.tokens[1:3]
-    if matcher.startswith("@"):
-        forwarded = list(next(d for d in site.block if d.tokens[:2] == (matcher, "path")).tokens[2:])
-    else:
-        forwarded = [matcher]
+def agentcake_proxies(site):
+    """The reverse_proxy of each way AgentCake's site passes a request on, in its `handle @matcher` block: "cloudflare",
+    in the `handle @cloudflare` block, for a request from Cloudflare's ranges, and "others", in the `handle` without a
+    matcher, for any other."""
+    (outer,) = [h for h in directives(site.block, "handle") if len(h.tokens) == 2]
+    inner = directives(outer.block, "handle")
+    found = {}
+    for name, handles in (("cloudflare", [h for h in inner if h.tokens == ("handle", "@cloudflare")]),
+                          ("others", [h for h in inner if len(h.tokens) == 1])):
+        (handle,) = handles
+        (found[name],) = directives(handle.block, "reverse_proxy")
+    return found
+
+
+def _header_up(proxy):
+    """{name: value, or None for a header it removes} of a reverse_proxy's header_up lines."""
     headers = {}
     for directive in directives(proxy.block or [], "header_up"):
         name, value = directive.tokens[1], " ".join(directive.tokens[2:])
         headers.update({name[1:]: None} if name.startswith("-") else {name: value})
-    elsewhere = [site] + [h for h in handles if len(h.tokens) == 1]
-    return {"global": "\n".join(_lines([options])), "site": site.tokens[0], "forwarded": forwarded,
-            "upstream": upstream, "headers": headers,
-            "answers_404": any(directives(h.block, "respond", "404") for h in elsewhere)}
+    return headers
+
+
+def caddyfile():
+    """deploy/Caddyfile, the parts SERVER.md describes: its site's address, the paths it forwards, where to, its
+    header_up lines for a request from anywhere but Cloudflare's ranges (headers) and for one from them
+    (cloudflare_headers), the @cloudflare matcher's lines ({name: arguments}), and whether the site answers 404 to
+    everything else; and the global options of Compose's own Caddy (deploy/compose.caddyfile), as text. AgentCake's
+    file has no global options: a Caddy that also serves the owner's own sites imports it."""
+    site = next(d for d in caddyfile_directives() if d.tokens != ())
+    handles = directives(site.block, "handle")
+    (outer,) = [h for h in handles if len(h.tokens) == 2]
+    proxies = agentcake_proxies(site)
+    forwarded = list(next(d for d in site.block if d.tokens[:2] == (outer.tokens[1], "path")).tokens[2:])
+    (cloudflare,) = [d for d in site.block if d.tokens == ("@cloudflare",)]
+    compose = [d for d in caddyfile_directives(COMPOSE_CADDYFILE) if d.tokens == ()] if os.path.isfile(
+        COMPOSE_CADDYFILE) else []
+    return {"global": "\n".join(_lines(compose)), "site": site.tokens[0], "forwarded": forwarded,
+            "upstream": proxies["others"].tokens[1], "headers": _header_up(proxies["others"]),
+            "cloudflare_headers": _header_up(proxies["cloudflare"]),
+            "cloudflare": {d.tokens[0]: d.tokens[1:] for d in cloudflare.block or []},
+            "answers_404": any(directives(h.block, "respond", "404") for h in [site] + [h for h in handles
+                                                                                      if len(h.tokens) == 1])}
+
+
+def minimum_caddies(text):
+    return {tuple(int(part or 0) for part in found) for found in MINIMUM_CADDY.findall(text)}
 
 
 def server_settings():

@@ -2,20 +2,26 @@
 judge: no verdict, name or percent depends on it.
 
 The row keeps the intent's key (visits.intent: what the session list filters and counts by), its reasons and whether a
-page type was guessed (intent_detail, JSON), and intent_basis: the rules' version (AgentCake's version and
+page type was guessed (intent_detail, JSON), and intent_basis: the rules' version (AgentCake's version, files and
 data/intent.json) and the shop settings (shop_pages.parts) it was computed under, as one hash; NULL: stale. Whoever
 writes, SQLite makes it stale on every write it rests on and gives the row a new revision, intent_rev (schema.sql: an
-upload, events added to a tab session, a tab judged again, a tab joining, leaving or deleted, a new merged verdict);
+upload, events added to a tab session, a tab judged into another verdict, a tab joining, leaving or deleted, a new
+merged verdict; not a verdict judged the same again, as every session is after an upgrade that changed the judge);
 new settings or another version make every row stale at the next round. The session page computes a stale one before
 it answers (fresh) and keeps it once its read is over (keep); each maintenance round computes the stale ones, the
-newest sessions first, for data/intent.json refresh round_ms and batch at most (refresh), after it made those kept
+newest sessions first, for data/intent.json refresh round_ms and batch at most (refresh), each once the requests
+being answered have ended (visit_time.requests_first: until the round's deadline at most; one a page kept meanwhile is
+not computed again), as a loop's judgements let them go first (store.in_turn), after it made those kept
 under another version or other settings stale, a batch at a time (store.LOCK, which uploads wait for, is held for one
 batch) and only while the settings are still the ones it began under; the session list shows what is kept, null while
 it was never computed. An intent is kept only on the revision it was read at and under the settings in force, so one
-found from what changed meanwhile is not. A session the lists leave out is noted with none. One a round cannot read (a
-tab session whose verdict detail is no text) keeps what it had, and no round tries it again until it changes, a page
-reads it, the settings change or AgentCake starts again; a session deleted before a round reads it takes no other's
-turn. A kept intent that cannot be read is found again, and the page answers even when what it found cannot be kept.
+found from what changed meanwhile is not. A session the lists leave out is noted with none. One a round cannot read
+keeps what it had. One whose own data fails (a tab session whose verdict detail is no text) is not tried again by a
+round until it changes, a page reads it, the settings change or AgentCake starts again; one this computer could not
+read (no memory, too many open files, a busy database: failure_wait.this_computers) is tried again once failure_wait's
+wait is over, a longer one while it keeps failing, and the log tells such a failure the first time only. A session
+deleted before a round reads it takes no other's turn. A kept intent that cannot be read is found again, and the page
+answers even when what it found cannot be kept.
 A tab session that an upgrade from before 0.6.2 has not placed in a visit yet has no row: its page computes its intent
 each time. A session's pages and actions are read as its page lists them (Pages visited and All actions over all its
 tabs, each with its tab's number, one tab across its tab sessions, and its unrounded time, on the session's clock), the
@@ -37,15 +43,19 @@ import hashlib
 import json
 import time
 import traceback
+from collections import namedtuple
 
-from agentcake import __version__, config, datafiles, intent, shop_pages, store
+from agentcake import __version__, config, datafiles, failure_wait, intent, shop_pages, store, visit_time
 from agentcake.api import actions, pages, rows, tabs, visits
 from agentcake.units import MS_PER_S
 
 STALE = "SELECT id, intent_rev FROM visits WHERE intent_basis IS NULL ORDER BY start_ms DESC, id DESC LIMIT ?"
 OTHER_BASIS = "intent_basis < ? OR intent_basis > ?"  # another version or other settings; both parameters, the start
 RESET = f"UPDATE visits SET intent_basis = NULL WHERE id IN (SELECT id FROM visits WHERE {OTHER_BASIS} LIMIT ?)"
-_failed = {}  # {visit id: (revision, start)} that a round could not read: not tried again while both stay the same
+# a session a round could not read, at its revision under the settings of start: not tried again while both stay the
+# same, nor before again_at; again_at and wait (failure_wait.after()) are None for a failure of its data (_failure)
+_Failed = namedtuple("_Failed", "revision start again_at wait")
+_failed = {}  # visit id -> _Failed
 
 
 def fresh(con, session_id, verdict, turns, parts):
@@ -85,23 +95,47 @@ def refresh(deadline):
         for visit_id, revision in stale:
             if done >= batch or (done and time.monotonic() >= deadline):
                 break
-            if _failed.get(visit_id) == (revision, start):
+            if _held(visit_id, revision, start):
                 continue
-            _failed.pop(visit_id, None)
+            if not visit_time.requests_first(deadline) and done:
+                break
+            before = _failed.pop(visit_id, None)
             try:
                 read = _read(con, visit_id, kinds)
-            except Exception:  # what it had stays; the round goes on with the others
-                traceback.print_exc()
-                _failed[visit_id] = (revision, start)
+            except Exception as error:  # what it had stays; the round goes on with the others
+                _failed[visit_id] = _failure(error, before, revision, start)
                 done += 1
                 continue
-            if read:  # a session deleted meanwhile takes no turn
+            if read:  # a session deleted, or kept by a page, meanwhile takes no turn
                 done += 1
                 read_at, found = read
                 _keep(visit_id, read_at, start, found)
         return done
     finally:
         con.close()
+
+
+def _held(visit_id, revision, start):
+    """Whether a failure still holds the session back: it failed on this revision under these settings, and its own
+    data failed or failure_wait's wait is not over."""
+    failed = _failed.get(visit_id)
+    return (failed is not None and (failed.revision, failed.start) == (revision, start)
+            and (failed.again_at is None or failure_wait.clock() < failed.again_at))
+
+
+def _failure(error, before, revision, start):
+    """What the rounds remember of a session they could not read (_failed), in the except clause: before, what they
+    remembered of it (None: nothing). A failure of this computer's waits failure_wait.after(), longer than the last one
+    when it failed again on the same revision under the same settings, and only the first of them in a row is logged;
+    a failure of its data is logged, whatever came before it."""
+    again = before is not None and (before.revision, before.start) == (revision, start) and before.wait is not None
+    mine = failure_wait.this_computers(error)
+    if not (again and mine):
+        traceback.print_exc()
+    if not mine:
+        return _Failed(revision, start, None, None)
+    wait = failure_wait.after(before.wait if again else None)
+    return _Failed(revision, start, failure_wait.clock() + wait, wait)
 
 
 def round_s():
@@ -125,10 +159,11 @@ def facts(con, parts, verdict):
 
 
 def _read(con, visit_id, kinds):
-    """(its revision, its intent, or None for a session the lists leave out) as one moment had them; None: no row."""
+    """(its revision, its intent, or None for a session the lists leave out) as one moment had them; None: no row, or
+    one kept meanwhile (a page's, keep)."""
     with visits.snapshot(con):
-        row = con.execute("SELECT intent_rev FROM visits WHERE id = ?", (visit_id,)).fetchone()
-        if row is None:
+        row = con.execute("SELECT intent_rev, intent_basis FROM visits WHERE id = ?", (visit_id,)).fetchone()
+        if row is None or row[1] is not None:
             return None
         shown = con.execute(f"SELECT {visits.VERDICT}, {visits.TURN} FROM {visits.SESSIONS} WHERE v.id = ? AND "
                             f"v.alone IS NULL AND {visits.SHOWN}", (visit_id,)).fetchone()
@@ -188,8 +223,8 @@ def _forget(con, start):
         return
     held = dict(con.execute("SELECT id, intent_rev FROM visits WHERE intent_basis IS NULL AND id IN (SELECT value FROM "
                             "json_each(?))", (json.dumps(list(failed)),)).fetchall())
-    for visit_id, (revision, at) in failed.items():
-        if at != start or visit_id not in held or held[visit_id] != revision:
+    for visit_id, kept in failed.items():
+        if kept.start != start or visit_id not in held or held[visit_id] != kept.revision:
             _failed.pop(visit_id, None)
 
 
@@ -207,4 +242,8 @@ def _start(kinds):
 
 @functools.lru_cache(maxsize=None)
 def _version():
-    return hashlib.sha256((__version__ + datafiles.read(intent.RULES_FILE)).encode("utf-8")).hexdigest()
+    """The rules' version: AgentCake's version, the fingerprint of its files (visit_time.basis(): a release's
+    candidates share a version, and so does a checkout being edited, while any module an intent rests on may change)
+    and data/intent.json."""
+    rules = __version__ + visit_time.basis() + datafiles.read(intent.RULES_FILE)
+    return hashlib.sha256(rules.encode("utf-8")).hexdigest()

@@ -28,7 +28,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
 
-from agentcake.detect import lists  # noqa: E402
+from agentcake.detect import lists, lists_tokens  # noqa: E402
 from tools import build_agents_doc  # noqa: E402
 from test_agents_doc_sources import cites_forbidden  # noqa: E402  (the forbidden directory's check)
 
@@ -162,7 +162,7 @@ class HandPickedParts(unittest.TestCase):
         # would name ChatGPT dots while the page says AgentCake can't yet.
         listed = {key(e["name"]) for e in self.names.values()} | {key(list_id) for list_id in self.names}
         matching = self.files["names"]["matching"]
-        patterns = [(e["id"], lists._Pattern(p, matching)) for e in self.names.values() for p in e["patterns"]]
+        patterns = [(e["id"], lists_tokens.Pattern(p, matching)) for e in self.names.values() for p in e["patterns"]]
         for agent in self.words["planned"]["agents"]:
             for name in [agent["name"]] + agent["other_names"]:
                 self.assertNotIn(key(name), listed, f"{agent['name']}: the lists name it {name!r}")
@@ -207,7 +207,8 @@ class HandPickedParts(unittest.TestCase):
         forms, matching = self.words["pattern_forms"], self.files["names"]["matching"]
         for entry in self.names.values():
             for spec in entry["patterns"]:
-                text, (inside, after), found = spec["text"], forms[spec["match"]], lists._Pattern(spec, matching).find
+                text, (inside, after) = spec["text"], forms[spec["match"]]
+                found = lists_tokens.Pattern(spec, matching).find
                 if spec["match"] == "versioned":
                     self.assertEqual((inside.format(text=text), after), (f"{text}/<version>", ""))
                     self.assertTrue(found(f"{text}/1.0") and not found(text), text)

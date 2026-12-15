@@ -81,6 +81,13 @@ class Certificates:
         if not self.available:
             return
         self.folder = tempfile.mkdtemp(prefix="cake-test-tls-")
+        try:
+            self._make()
+        except BaseException:  # no test gets them to remove: the folder goes before the error does
+            self.remove()
+            raise
+
+    def _make(self):
         config = self._path("openssl.cnf")
         with open(config, "w", encoding="utf-8") as f:
             f.write(OPENSSL_CONFIG.format(names=", ".join("DNS:" + name for name in SITE_NAMES)))

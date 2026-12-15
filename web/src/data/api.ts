@@ -1,7 +1,7 @@
 // The pages' only way to cake's data: typed GET / POST of the JSON in ./types.ts, and useApi() for what every
 // page shows before its data is there (loading) or when it can't get it (failed). Same idea as PostHog 1.0.0's
 // frontend/src/Api.js (MIT): one small fetch wrapper that turns the server's error body into an error. No code copied.
-import { useEffect, useState, type DependencyList } from "react"
+import { useEffect, useRef, useState, type DependencyList } from "react"
 import { PRODUCT_NAME } from "@/lib/product"
 import type { SessionDeletion } from "./session-types"
 import type { DateRange, FunnelReport, LoginPayload, LoginState, Overview, OverviewQuery, PasswordPayload, Registration, ReplayChunk, SessionDetail, SessionsPage, SessionsQuery, Settings, SettingsUpdate, Setup, SignupPayload, Timezones, WebAnalytics, WebQuery } from "./types"
@@ -140,6 +140,38 @@ export function useApi<T>(load: (signal: AbortSignal) => Promise<T>, deps: Depen
   }, [...deps, attempt])
   const retry = () => { setState({ status: "loading" }); setAttempt((n) => n + 1) }
   return { ...state, retry }
+}
+
+/** A request a filter starts as it is picked: the page's useApi `load` takes it (`take`) instead of asking again, so it
+ *  is on its way while React draws the page with the new filter (startTransition: the whole page again, still with the
+ *  old data) and before the effect that would only then ask. Anything else asks as before (a link, Back, Try again).
+ *  `drawn` is the filter the page is drawn for: a pick of it starts nothing. A request no render will take is aborted
+ *  and forgotten: by the next pick, once a page is drawn for another filter (a pick back to the one drawn, or Back,
+ *  before the page for it was drawn), or when the page goes; so a later Back or link never takes an old answer. */
+export function useEarlyRequest<K, T>(ask: (key: K, signal: AbortSignal) => Promise<T>, drawn: K) {
+  const early = useRef<{ key: K; answer: Promise<T>; controller: AbortController } | null>(null)
+  const drop = () => { early.current?.controller.abort(); early.current = null }
+  useEffect(() => drop, [])
+  useEffect(() => { if (early.current && early.current.key !== drawn) drop() })  // after each commit
+  const start = (key: K) => {
+    drop()
+    if (key === drawn) return
+    const controller = new AbortController()
+    const answer = ask(key, controller.signal)
+    answer.catch(() => undefined)  // what failed is said by the useApi that takes it, as for its own request
+    early.current = { key, answer, controller }
+  }
+  const take = (key: K, signal: AbortSignal) => {
+    const started = early.current
+    early.current = null
+    if (!started || started.key !== key) {
+      started?.controller.abort()
+      return ask(key, signal)
+    }
+    signal.addEventListener("abort", () => started.controller.abort())
+    return started.answer
+  }
+  return { start, take }
 }
 
 export const asApiError = (error: unknown) =>

@@ -7,10 +7,12 @@ A tool anyone runs that only the uploads' User-Agents name is no claim when it i
 reported a User-Agent and none of the uploads' is one it reported: they are not the visitor's then (a site's own code
 forwarding them with its own, such as Go-http-client, would make every visitor that tool). With no User-Agent of the
 page to compare with (a page left before its first snapshot), and for anything else, everything counts as before.
-Names count only when they agree (botscent's rule, src/core/verdict.ts, MIT, 7f948003: the idea, not the
-code). A tool anyone can run (a kind marked generic in kinds.json: HeadlessChrome, curl, Cloudflare Browser Run)
-names no product; it only says that the browser is automated. A browser people also use by hand (a kind marked browser,
-such as Antigravity's in-app browser) is a fact for neither side (name.ua-browser) and no claim to verify.
+Names count only when they agree (botscent's rule, src/core/verdict.ts, MIT, 7f948003: the idea, not the code). A tool
+anyone can run (a kind marked generic in kinds.json: HeadlessChrome, curl, Cloudflare Browser Run) names no product
+here; it only says that the browser is automated, though one whose browser a person can act in too names the agent for
+the class when nothing else names the session (verdict.json "mixed" "person_can_act", attribute.strong_name). A browser
+people also use by hand (a kind marked browser, such as Antigravity's in-app browser) is a fact for neither side
+(name.ua-browser) and no claim to verify.
 
 Verification layer (step 2): a declared name holds when something that cannot be claimed confirms it: a Web Bot Auth
 signature verified with the signer's bundled key (webbotauth.py), the operator's published address range

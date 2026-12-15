@@ -4,12 +4,14 @@ licences and makes a script that Node parses.
 
     python3 -I -m unittest discover -s tests -v      (from the repository root)
 
-The tests with the real esbuild need it installed: npm ci in tools/releasing (release.py does that when it builds).
+The tests with the real esbuild need it installed: npm ci --ignore-scripts in tools/releasing (release.py does that when
+it builds).
 """
 import json
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 import release_platforms  # noqa: F401  (on Windows it skips this module: no release is built there)
 from release_trees import ROOT, scratch, settings
@@ -53,6 +55,20 @@ class Minify(unittest.TestCase):
                 cakejs.minify(self.SOURCE, MARKER, SLOT, minifier)
 
 
+class Install(unittest.TestCase):
+    def test_an_install_that_leaves_no_esbuild_names_the_command_it_ran(self):
+        """The maintainer who reads it runs that command again: release.json's, npm ci with --ignore-scripts (a plain
+        npm ci warns of esbuild's install script, which no allowScripts covers)."""
+        rules = settings()["cakejs"]
+        tree = scratch(self)
+        os.makedirs(os.path.join(tree, rules["tools_folder"]))
+        with mock.patch.object(cakejs.commands, "run") as run, self.assertRaises(ReleaseError) as raised:
+            cakejs.esbuild_command(tree, settings())
+        run.assert_called_once_with(rules["install"], os.path.join(tree, rules["tools_folder"]), tree)
+        self.assertIn(f"after {' '.join(rules['install'])}:", str(raised.exception))
+        self.assertIn("npm ci --ignore-scripts", str(raised.exception))
+
+
 class Pinned(unittest.TestCase):
     def test_package_json_pins_one_exact_version_and_the_lockfile_has_it(self):
         pinned = cakejs.pinned_esbuild(TOOLS)
@@ -62,7 +78,7 @@ class Pinned(unittest.TestCase):
         self.assertEqual(lock["packages"]["node_modules/esbuild"]["version"], pinned)
 
 
-@unittest.skipUnless(os.path.isfile(ESBUILD), "esbuild is not installed: npm ci in tools/releasing")
+@unittest.skipUnless(os.path.isfile(ESBUILD), "esbuild is not installed: npm ci --ignore-scripts in tools/releasing")
 class RealEsbuild(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

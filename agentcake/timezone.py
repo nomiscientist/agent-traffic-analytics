@@ -11,7 +11,10 @@ computer. UTC needs no database: it is datetime's own.
 
     known(name)            whether the timezone database knows an IANA name, or it is UTC: what `timezone` may be set
                            to. Not localtime, which Debian's and Ubuntu's database holds (a link to /etc/localtime) and
-                           zoneinfo lists, though it leaves out posixrules, the other such file: it names no zone
+                           zoneinfo lists, though it leaves out posixrules, the other such file: it names no zone.
+                           The names are listed once a process, which opens every file of the database; a call
+                           while they are being listed waits for that listing rather than listing them again
+    warm()                 list them now: serve does when it starts (warm.py), so that the first page finds them
     chosen(c)              the zone the settings c name (a ZoneInfo, or datetime.timezone.utc for UTC); None to follow
                            this computer (also when the name set by hand names no zone)
     machine_name(ms)       this computer's IANA name: $TZ, the zone /etc/localtime links to, /etc/timezone; None when
@@ -35,6 +38,7 @@ computer. UTC needs no database: it is datetime's own.
 import datetime
 import functools
 import os
+import threading
 import time
 import zoneinfo
 
@@ -55,8 +59,16 @@ def _words():
     return load("data/api.en.json")["when"]
 
 
-@functools.cache
+_LISTING = threading.Lock()  # one call lists the zones, another waits for its result: functools.cache would list again
+
+
 def _names():
+    with _LISTING:
+        return _listed()
+
+
+@functools.cache
+def _listed():
     """The zones zoneinfo knows: this computer's database's, or, when it has none, the copy's, which zoneinfo reads from
     here on (a folder: not when the package is imported from inside agentcake.pyz). Not LOCAL_LINK: a copied
     /etc/localtime's path ends in it, and a computer named by it would keep whichever zone it keeps."""
@@ -65,6 +77,12 @@ def _names():
         zoneinfo.reset_tzpath([BUNDLED])
         names = zoneinfo.available_timezones() - {LOCAL_LINK}
     return frozenset(names)
+
+
+def warm():
+    """List the zones now (_names, once a process), as serve does when it starts (warm.py): listing them opens every
+    file of the database, which a page that comes meanwhile waits for rather than doing again."""
+    _names()
 
 
 def known(name):

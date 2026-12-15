@@ -28,5 +28,7 @@
   "maintenance_tick_ms": 30000,
   "maintenance_recompress_every_ms": 600000,
   "backup_free_space_factor": 1.1,
-  "migrate_batch_rows": 2000
+  "migrate_batch_rows": 2000,
+  "target_details_batch_rows": 5000,
+  "target_details_round_ms": 2000
 }

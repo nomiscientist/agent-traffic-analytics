@@ -11,11 +11,12 @@ same as when it was recorded. Sessions are written straight into the requests ta
 shape; the platform simulation posts its visits through collect.
 """
 import json, os, sys, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import cake_home  # noqa: E402
-from agentcake import address_check, config, store  # noqa: E402
+from agentcake import address_check, config, geoip, store  # noqa: E402
 from agentcake.datafiles import load  # noqa: E402
 from agentcake.units import MS_PER_S  # noqa: E402
 
@@ -102,6 +103,14 @@ class Current(AddressCheckCase):
     def test_now_on_a_server_that_reads_addresses(self):
         self.sessions(RULE["sessions"], "cdn")
         self.assertTrue(address_check.current(self.con, now_ms=T0 + (self.made + 1) * GAP_MS)["misconfigured"])
+
+    def test_on_windows_too_where_no_city_database_is_used(self):
+        """Windows is no server and looks no places up (geoip.looks_up_places), but a public listener with trust_lb
+        reads the visitor's address there all the same, and the check needs no database."""
+        self.sessions(RULE["sessions"], "cdn")
+        with mock.patch.object(geoip.paths, "windows", return_value=True):
+            self.assertFalse(geoip.server_system())
+            self.assertTrue(address_check.current(self.con, now_ms=T0 + (self.made + 1) * GAP_MS)["misconfigured"])
 
     def test_nothing_to_check_without_an_address_source(self):
         self.sessions(RULE["sessions"], "cdn")

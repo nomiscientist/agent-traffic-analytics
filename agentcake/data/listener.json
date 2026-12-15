@@ -3,7 +3,23 @@
   "header_s": 60,
   "body_idle_s": 60,
   "body_min_rate_bytes_per_s": 500,
+  "body_most_s": 120,
   "wait_s": 60,
   "linger_s": 2,
-  "linger_read_bytes": 65536
+  "linger_read_bytes": 65536,
+  "linger_turn_bytes": 1048576,
+  "linger_sweep_s": 0.1,
+  "max_connections": 64,
+  "busy_closing_most": 128,
+  "busy_retry_after_s": 5,
+  "busy_log_every_s": 600,
+  "$doc": {
+    "max_connections": "How many connections each listener that faces the internet (the public listener, and the dashboard's at a web address) answers at once, each in a thread of its own; the local listener on 127.0.0.1 has no such bound (agentcake/listener_cap.py). A further connection is answered 503 at once, without a thread, and closed in stages (at most busy_closing_most wait to close, each up to linger_s). A slow client holds a thread until its deadline: its headers within header_s, its body within body_idle_s plus a second for each body_min_rate_bytes_per_s bytes and within body_most_s at most; and a request's body takes memory of its own while it is read and unzipped, so threads and memory used to grow with the connections anyone opened. So a proxy in front reads each upload whole before it passes it on: the shipped Caddyfile has Caddy do so (request_buffers, as large as public_max_body_bytes, to be raised with it), and nginx does so by default (proxy_request_buffering); then a slow client holds a connection to the proxy and none here. waitress, a threaded Python server, takes 100 by default (connection_limit); AgentCake runs on a smaller server, within a memory limit of its own (SERVER.md, Memory). A cake.js upload takes milliseconds on a connection of its own (the listeners close each connection after its answer), so even a busy site keeps a few at once.",
+    "body_most_s": "On a listener that faces the internet, the most a request's body may take whatever its pace (agentcake/slow_clients.py): at body_min_rate_bytes_per_s alone, a body of public_max_body_bytes takes over half an hour, all that while holding one of max_connections places. Twice body_idle_s: Apache httpd's RequestReadTimeout bounds a time it extends at MinRate so (header=20-40,MinRate=500), and Caddy's read_body bounds a request's whole time (Go's ReadTimeout). A cake.js upload, at most 60,000 bytes (data/cakejs.json), takes this long at 500 bytes a second, 4 kbit/s. The local listener has no such bound: only this computer reaches it.",
+    "linger_turn_bytes": "The most of what a refused client sends that the listener's loop reads and drops on one turn (agentcake/listener_cap.py, ended): all that has arrived, linger_read_bytes at a time, up to this. A refused upload that came at once, as Caddy and nginx pass one on once they have read it whole, is read on one turn (public_max_body_bytes and its headers fit), so that its connection is not closed with bytes unread, which would reset it, and the client could lose the 503 before reading it; read linger_read_bytes a turn, one turn every half second (serve_forever's poll_interval), a 1 MB upload took longer than linger_s. A client that keeps sending holds up the loop, which takes every connection, no longer than reading this much takes. Apache httpd's lingering close reads all a client sends until it stops, in a thread of its own.",
+    "busy_closing_most": "How many refused connections wait to close at once on each listener that faces the internet, each up to linger_s while what its client sends is read and dropped; past that, the one that has waited longest is closed at once (agentcake/listener_cap.py). Twice max_connections: a burst's refused client may send its request after the next refusals, and its connection, closed before that request arrived, would answer it with a reset, which can drop the 503 unread (Windows drops what it has not read yet). Not more: each holds an open file. Each place holds its socket and, while its request reads or writes the database, the database's file and its -wal, so the two listeners hold 640 open files at most, well within the 1,024 that systemd allows a service by default.",
+    "linger_sweep_s": "How often at most the listener's loop reads all the refused connections that wait to close, to close those whose client has closed its end (agentcake/listener_cap.py). A turn of the loop follows each connection it takes: read on each turn, a flood's refusals would each cost as many reads as connections wait, up to busy_closing_most. One whose linger_s has passed is closed on the next turn all the same.",
+    "busy_retry_after_s": "The Retry-After of that 503 (RFC 9110 10.2.3): when to send again. cake.js keeps a batch refused with 503 and sends it again on its own timer, 2 to 10 seconds apart (data/cakejs.json batch).",
+    "busy_log_every_s": "A listener that refuses connections says so in the log at most this often, from a thread of its own: a flood would otherwise write a line for each."
+  }
 }

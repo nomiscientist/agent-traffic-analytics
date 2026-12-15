@@ -8,7 +8,8 @@ The local pages are the web/ app compiled to static files (paths.web_folder, lik
 Django serves): / is its index.html, and the pages route by the URL's # part, so no other path needs it; any other
 file of the build is served by its suffix (data/web.json), and a path with a NUL, which no file name holds and os.path
 refuses with an error, is none. Without a build (a checkout where `npm run build` has not run) / answers 503 with how
-to build it. The pages read their data from /api (agentcake/api/).
+to build it. A file goes to a browser that accepts gzip as the gzipped copy a release's build wrote beside it, when it
+has one (compression.page_file). The pages read their data from /api (agentcake/api/).
 """
 import json
 import os
@@ -16,7 +17,7 @@ import pathlib
 from http import HTTPStatus
 from urllib.parse import unquote
 
-from agentcake import config, paths, script_response
+from agentcake import compression, config, paths, script_response
 from agentcake.datafiles import load, read
 from agentcake.responses import CSS, JS, TEXT, Response, not_found
 from agentcake.wording import text
@@ -74,7 +75,7 @@ def local_pages(request):
     index = os.path.join(root, load("data/web.json")["index"])
     if not os.path.isfile(index):
         return Response(HTTPStatus.SERVICE_UNAVAILABLE, text("web_not_built", folder=paths.tilde(root)), TEXT)
-    return _web_file(index, root)
+    return _web_file(index, root, request.headers)
 
 
 def web_file(request):
@@ -85,14 +86,14 @@ def web_file(request):
     target = os.path.realpath(os.path.join(root, name))
     if not target.startswith(root + os.sep) or not os.path.isfile(target):
         return not_found()
-    return _web_file(target, root)
+    return _web_file(target, root, request.headers)
 
 
-def _web_file(path, root):
+def _web_file(path, root, request_headers):
     web = load("data/web.json")
     kind = web["types"].get(os.path.splitext(path)[1].lower())
     if kind is None:
         return not_found()
     hashed = os.path.relpath(path, root).split(os.sep)[0] == web["hashed_dir"]
-    return Response(HTTPStatus.OK, pathlib.Path(path).read_bytes(), kind,
-                    {CACHE_CONTROL: web["cache"]["hashed" if hashed else "page"]})
+    return compression.page_file(path, root, kind, {CACHE_CONTROL: web["cache"]["hashed" if hashed else "page"]},
+                                 request_headers)

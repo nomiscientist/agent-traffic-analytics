@@ -1,10 +1,11 @@
 # Set up AgentCake for a website
 
-Use this guide to set up **AgentCake 0.6.6** for a website. For each visit, AgentCake shows whether a human, an AI
+Use this guide to set up **AgentCake 0.6.7** for a website. For each visit, AgentCake shows whether a human, an AI
 agent, or a script bot was in control. It also shows when a human and an agent took turns.
 
 AgentCake is a single program that stores its data in one SQLite database. It runs on macOS, Linux and
-Windows 10 or 11. It can run on this computer or on a Linux server.
+Windows 10 or 11. It can run on this computer or on a Linux server. Visitor locations need a server, and AgentCake
+doesn't support Windows as one.
 
 Keep this guide out of the website's repository. If you saved it in the repository, ask the site owner before you move
 it to `~/agentcake/`.
@@ -188,7 +189,7 @@ Choose one of three setup options.
 |---|---|---|
 | This computer | Visits that you make yourself, or a website that runs only on this computer | This computer |
 | Subdomain (default) | A public website | A subdomain such as `cake.example.com` on a Linux server |
-| Path of the website (advanced) | A public website behind its own load balancer or reverse proxy | Paths such as `/cake/cake.js` on a server behind that load balancer |
+| Path of the website (advanced) | A public website behind its own load balancer or reverse proxy | Paths such as `/cake/cake.js` on a Linux server behind that load balancer |
 
 - AgentCake on this computer records only the visits made on this computer. A public website's visitors can't reach
   it, so it receives none of their visits. To record them, run AgentCake on a server.
@@ -461,7 +462,7 @@ already installed, run `agentcake --version`, with `agentcake` written as its fu
 `agentcake` command, or `python3` followed by the full path of `agentcake.pyz`. On Windows, it is `agentcake.exe`, or
 `python.exe` followed by `agentcake.pyz`, each by its full path in single quotes, with `&` in front. From here on,
 `agentcake` in a command
-stands for that full command. If it prints `agentcake 0.6.6`, the version of this guide, skip its installation. If it
+stands for that full command. If it prints `agentcake 0.6.7`, the version of this guide, skip its installation. If it
 prints an older version, upgrade it instead, as [Upgrade AgentCake](docs/manual-install.md#upgrade-agentcake) says.
 An upgrade follows this guide too: item 11 of step 1 and your plan's Shop pages row come before it. If your approved
 plan doesn't say that it upgrades AgentCake, send the site owner a new plan that does, with the Likely intent part
@@ -476,7 +477,7 @@ as step 4 of [Upgrade AgentCake](docs/manual-install.md#upgrade-agentcake) says.
 
 Use the site owner's language in your updates.
 
-AgentCake's release folder, `agentcake-0.6.6/`, and its source both include `bin/agentcake`. Run `bin/agentcake` by its
+AgentCake's release folder, `agentcake-0.6.7/`, and its source both include `bin/agentcake`. Run `bin/agentcake` by its
 full path. This command needs `python3` 3.11 or newer. On Windows, `bin/agentcake` doesn't run, because it is a shell
 script. There, the command is the full path of a `python.exe` 3.11 or newer, then `-I` and the full path of
 `agentcake\__main__.py` in that folder.
@@ -523,32 +524,32 @@ Use the site owner's language in your updates.
 
 Run the download and check commands in the download folder.
 
-To download the release, use its page on GitHub: https://github.com/tartini-ai/agent-traffic-analytics/releases/tag/v0.6.6
+To download the release, use its page on GitHub: https://github.com/tartini-ai/agent-traffic-analytics/releases/tag/v0.6.7
 
 On Windows, write `curl.exe` in place of `curl` in these commands.
 
 First the checksums:
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/SHA256SUMS
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/SHA256SUMS
 ```
 
 Route A, the wheel:
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/agentcake-0.6.6-py3-none-any.whl
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/agentcake-0.6.7-py3-none-any.whl
 ```
 
 Route B, the one-file version:
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/agentcake.pyz
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/agentcake.pyz
 ```
 
 For a server, also download the release archive:
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/agentcake-0.6.6.tar.gz
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/agentcake-0.6.7.tar.gz
 ```
 
 Then check what you downloaded:
@@ -568,7 +569,7 @@ not `Get-FileHash`. If you were started from PowerShell 7, Windows PowerShell 5.
 the wheel:
 
 ```powershell
-if ((certutil.exe -hashfile agentcake-0.6.6-py3-none-any.whl SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.6-py3-none-any.whl').Line)[0]) { 'agentcake-0.6.6-py3-none-any.whl: OK' } else { 'agentcake-0.6.6-py3-none-any.whl: FAILED' }
+if ((certutil.exe -hashfile agentcake-0.6.7-py3-none-any.whl SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.7-py3-none-any.whl').Line)[0]) { 'agentcake-0.6.7-py3-none-any.whl: OK' } else { 'agentcake-0.6.7-py3-none-any.whl: FAILED' }
 ```
 
 Route B, the one-file version:
@@ -580,7 +581,7 @@ if ((certutil.exe -hashfile agentcake.pyz SHA256)[1] -eq (-split (Select-String 
 The release archive:
 
 ```powershell
-if ((certutil.exe -hashfile agentcake-0.6.6.tar.gz SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.6.tar.gz').Line)[0]) { 'agentcake-0.6.6.tar.gz: OK' } else { 'agentcake-0.6.6.tar.gz: FAILED' }
+if ((certutil.exe -hashfile agentcake-0.6.7.tar.gz SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.7.tar.gz').Line)[0]) { 'agentcake-0.6.7.tar.gz: OK' } else { 'agentcake-0.6.7.tar.gz: FAILED' }
 ```
 
 **Check:** this command alone decides: the file you downloaded is listed with `OK`. Do not print hashes and compare
@@ -594,7 +595,7 @@ Use the site owner's language in your updates.
 Route A:
 
 ```sh
-uv tool install --python 3.14 ./agentcake-0.6.6-py3-none-any.whl
+uv tool install --python 3.14 ./agentcake-0.6.7-py3-none-any.whl
 ```
 
 uv installs the `agentcake` command in its own folder for tools, and downloads Python 3.14 if this computer has none.
@@ -620,7 +621,7 @@ AgentCake's own messages say just `agentcake`. On Windows, the full command star
 operator, and each path is in single quotes: without the `&`, PowerShell takes a path in quotes for text. Inside
 single quotes, write each `'` of a path twice, as AgentCake's own messages do.
 
-To check the installation, run `agentcake --version`, which prints `agentcake 0.6.6`.
+To check the installation, run `agentcake --version`, which prints `agentcake 0.6.7`.
 
 ### Start AgentCake on this computer
 
@@ -636,7 +637,7 @@ It runs AgentCake in the background on 127.0.0.1 (port 7878) and prints the loca
 AgentCake is already running, run `agentcake status`. AgentCake's data folder is `~/.cake`, or the folder that
 `CAKE_HOME` names if it is set. If `agentcake status` shows another folder as its `"home"`, another AgentCake answers
 on port 7878, such as a server's through an SSH tunnel: **ASK** the user to close it, and then start AgentCake again.
-If its `"home"` is this data folder, make sure that its `"version"` is `0.6.6`. An older version is an earlier install
+If its `"home"` is this data folder, make sure that its `"version"` is `0.6.7`. An older version is an earlier install
 using this data folder: **ASK** the user, and then stop it, copy its data folder, and start AgentCake again, as steps 3, 4
 and 6 of [Upgrade AgentCake](docs/manual-install.md#upgrade-agentcake) say. Its visits stay, and this version reads
 them. If the version is newer, follow the guide of that version instead.
@@ -943,38 +944,38 @@ steps.
 Next, copy the release to the server. For details, see
 [SERVER.md, step 3](SERVER.md#3-copy-the-release-to-the-server).
 
-Before each copy, including a retry, run `ssh <server> ls -A`. If `agentcake-0.6.6.tar.gz` or `SHA256SUMS` is already
+Before each copy, including a retry, run `ssh <server> ls -A`. If `agentcake-0.6.7.tar.gz` or `SHA256SUMS` is already
 there, ask the site owner before copying. If the listing fails, report the error and wait.
 
 To copy the release files to a Google Cloud server that you created:
 
 ```sh
-gcloud compute scp agentcake-0.6.6.tar.gz SHA256SUMS agentcake: --account=ACCOUNT --project=PROJECT_ID --zone=ZONE --tunnel-through-iap
+gcloud compute scp agentcake-0.6.7.tar.gz SHA256SUMS agentcake: --account=ACCOUNT --project=PROJECT_ID --zone=ZONE --tunnel-through-iap
 ```
 
-- On other servers, use `scp agentcake-0.6.6.tar.gz SHA256SUMS <server>:` in the download folder.
+- On other servers, use `scp agentcake-0.6.7.tar.gz SHA256SUMS <server>:` in the download folder.
 - To check them on the server, run `ssh <server> sha256sum -c SHA256SUMS --ignore-missing`. Make sure that the
   archive's line shows `OK`.
-- To unpack the archive, run `ssh <server> tar -xzf agentcake-0.6.6.tar.gz`.
+- To unpack the archive, run `ssh <server> tar -xzf agentcake-0.6.7.tar.gz`.
 - To add the subdomain, run
-  `ssh <server> "sed -i 's/^cake\.example\.com {/HOSTNAME {/' agentcake-0.6.6/deploy/Caddyfile"` with the approved hostname.
+  `ssh <server> "sed -i 's/^cake\.example\.com {/HOSTNAME {/' agentcake-0.6.7/deploy/Caddyfile"` with the approved hostname.
 - For the dashboard at a web address, also add its name and turn on its block. Run
-  `ssh <server> "sed -i -e 's/^#dashboard [^ ]* {/#dashboard DASHBOARD_HOSTNAME {/' -e 's/^#dashboard //' agentcake-0.6.6/deploy/Caddyfile"`
+  `ssh <server> "sed -i -e 's/^#dashboard [^ ]* {/#dashboard DASHBOARD_HOSTNAME {/' -e 's/^#dashboard //' agentcake-0.6.7/deploy/Caddyfile"`
   with the approved name of the dashboard.
 
 An SSH command starts in the user's home folder on the server. Instead of `cd`, use `-f` with the release folder's
 `docker-compose.yml`.
 
-- To download the images, run `ssh <server> docker compose -f agentcake-0.6.6/docker-compose.yml pull`. If it can't
+- To download the images, run `ssh <server> docker compose -f agentcake-0.6.7/docker-compose.yml pull`. If it can't
   download AgentCake's image, it ends with an error. Go on: `up -d` then builds the image from the release folder.
-- To start the services, run `ssh <server> docker compose -f agentcake-0.6.6/docker-compose.yml up -d`.
-- To check them, run `ssh <server> docker compose -f agentcake-0.6.6/docker-compose.yml ps`.
+- To start the services, run `ssh <server> docker compose -f agentcake-0.6.7/docker-compose.yml up -d`.
+- To check them, run `ssh <server> docker compose -f agentcake-0.6.7/docker-compose.yml ps`.
 
 The `agentcake` service can show `starting` for a few seconds. If it does, wait a few seconds and run `ps` again. When
 the service shows `healthy`, continue with the settings.
 
 On the server, run AgentCake's commands with
-`docker compose -f agentcake-0.6.6/docker-compose.yml exec agentcake python3 -I -m agentcake`. For the settings
+`docker compose -f agentcake-0.6.7/docker-compose.yml exec agentcake python3 -I -m agentcake`. For the settings
 commands, see [SERVER.md, step 5](SERVER.md#5-configure-agentcake). Run each of these commands through `ssh <server>`.
 
 - If the website's pages already use a site key, set the same key on the server. For the command, see SERVER.md,
@@ -992,9 +993,9 @@ commands, see [SERVER.md, step 5](SERVER.md#5-configure-agentcake). Run each of 
 - If the page asks the site owner to log in instead, someone created an account first. The site owner then sets a new
   password on the server. The same command sets a forgotten password again, and it can change the email address. Give
   the site owner this command, to run in a terminal app, such as Terminal on a Mac or PowerShell on Windows:
-  `ssh -t <server> docker compose -f agentcake-0.6.6/docker-compose.yml exec agentcake python3 -I -m agentcake dashboard password`.
+  `ssh -t <server> docker compose -f agentcake-0.6.7/docker-compose.yml exec agentcake python3 -I -m agentcake dashboard password`.
   On a new server, add `sudo` before `docker`. On a Google Cloud server that you created, the command is
-  `gcloud compute ssh agentcake --account=ACCOUNT --project=PROJECT_ID --zone=ZONE --tunnel-through-iap --command="sudo docker compose -f agentcake-0.6.6/docker-compose.yml exec agentcake python3 -I -m agentcake dashboard password" --ssh-flag="-t"`.
+  `gcloud compute ssh agentcake --account=ACCOUNT --project=PROJECT_ID --zone=ZONE --tunnel-through-iap --command="sudo docker compose -f agentcake-0.6.7/docker-compose.yml exec agentcake python3 -I -m agentcake dashboard password" --ssh-flag="-t"`.
   The command reads the password only from a terminal. It doesn't work in a coding tool's prompt, such as a line that
   starts with `!` in Claude Code. It shows the account's email address, which Enter keeps, and then asks for the
   password twice and shows nothing.
@@ -1156,13 +1157,13 @@ The server middleware reads the secret from `CAKE_SERVER_TIMING_SECRET`. To set 
 server, run this command:
 
 ```sh
-secret="$(ssh SERVER docker compose -f agentcake-0.6.6/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print)" && printf %s "$secret" | vercel env add CAKE_SERVER_TIMING_SECRET --environment production --sensitive --project PROJECT --scope TEAM
+secret="$(ssh SERVER docker compose -f agentcake-0.6.7/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print)" && printf %s "$secret" | vercel env add CAKE_SERVER_TIMING_SECRET --environment production --sensitive --project PROJECT --scope TEAM
 ```
 
 On Windows (PowerShell):
 
 ```powershell
-$secret = ssh SERVER docker compose -f agentcake-0.6.6/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print; if ($LASTEXITCODE -ne 0 -or -not $secret -or $secret -isnot [string]) { throw 'No secret was read, so nothing was sent to Vercel' }; if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }; if ([Console]::InputEncoding.GetPreamble().Length) { throw 'Windows PowerShell would put a byte order mark before the secret, so nothing was sent to Vercel' }; $vercel = $null; $vercel = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Get-Command vercel.cmd -CommandType Application -TotalCount 1 -ErrorAction Stop).Path; Arguments = 'env add CAKE_SERVER_TIMING_SECRET --environment production --sensitive --project PROJECT --scope TEAM'; WorkingDirectory = $PWD.ProviderPath; UseShellExecute = $false; RedirectStandardInput = $true }); if (-not $vercel) { throw 'vercel did not start, so nothing was sent to Vercel' }; $vercel.StandardInput.Write($secret); $vercel.StandardInput.Close(); $vercel.WaitForExit(); if ($vercel.ExitCode) { throw "vercel exited with $($vercel.ExitCode)" }
+$secret = ssh SERVER docker compose -f agentcake-0.6.7/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print; if ($LASTEXITCODE -ne 0 -or -not $secret -or $secret -isnot [string]) { throw 'No secret was read, so nothing was sent to Vercel' }; if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }; if ([Console]::InputEncoding.GetPreamble().Length) { throw 'Windows PowerShell would put a byte order mark before the secret, so nothing was sent to Vercel' }; $vercel = $null; $vercel = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Get-Command vercel.cmd -CommandType Application -TotalCount 1 -ErrorAction Stop).Path; Arguments = 'env add CAKE_SERVER_TIMING_SECRET --environment production --sensitive --project PROJECT --scope TEAM'; WorkingDirectory = $PWD.ProviderPath; UseShellExecute = $false; RedirectStandardInput = $true }); if (-not $vercel) { throw 'vercel did not start, so nothing was sent to Vercel' }; $vercel.StandardInput.Write($secret); $vercel.StandardInput.Close(); $vercel.WaitForExit(); if ($vercel.ExitCode) { throw "vercel exited with $($vercel.ExitCode)" }
 ```
 
 | Value | Replace with |
@@ -1204,13 +1205,13 @@ same cases.
 For GitHub Actions:
 
 ```powershell
-$secret = ssh SERVER docker compose -f agentcake-0.6.6/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print; if ($LASTEXITCODE -ne 0 -or -not $secret -or $secret -isnot [string]) { throw 'No secret was read, so nothing was sent to GitHub' }; if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }; if ([Console]::InputEncoding.GetPreamble().Length) { throw 'Windows PowerShell would put a byte order mark before the secret, so nothing was sent to GitHub' }; $gh = $null; $gh = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Get-Command gh.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Path; Arguments = 'secret set CAKE_SERVER_TIMING_SECRET --repo OWNER/REPO'; WorkingDirectory = $PWD.ProviderPath; UseShellExecute = $false; RedirectStandardInput = $true }); if (-not $gh) { throw 'gh did not start, so nothing was sent to GitHub' }; $gh.StandardInput.Write($secret); $gh.StandardInput.Close(); $gh.WaitForExit(); if ($gh.ExitCode) { throw "gh exited with $($gh.ExitCode)" }
+$secret = ssh SERVER docker compose -f agentcake-0.6.7/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print; if ($LASTEXITCODE -ne 0 -or -not $secret -or $secret -isnot [string]) { throw 'No secret was read, so nothing was sent to GitHub' }; if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }; if ([Console]::InputEncoding.GetPreamble().Length) { throw 'Windows PowerShell would put a byte order mark before the secret, so nothing was sent to GitHub' }; $gh = $null; $gh = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Get-Command gh.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Path; Arguments = 'secret set CAKE_SERVER_TIMING_SECRET --repo OWNER/REPO'; WorkingDirectory = $PWD.ProviderPath; UseShellExecute = $false; RedirectStandardInput = $true }); if (-not $gh) { throw 'gh did not start, so nothing was sent to GitHub' }; $gh.StandardInput.Write($secret); $gh.StandardInput.Close(); $gh.WaitForExit(); if ($gh.ExitCode) { throw "gh exited with $($gh.ExitCode)" }
 ```
 
 For Fly.io:
 
 ```powershell
-$secret = ssh SERVER docker compose -f agentcake-0.6.6/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print; if ($LASTEXITCODE -ne 0 -or -not $secret -or $secret -isnot [string]) { throw 'No secret was read, so nothing was sent to Fly.io' }; if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }; if ([Console]::InputEncoding.GetPreamble().Length) { throw 'Windows PowerShell would put a byte order mark before the secret, so nothing was sent to Fly.io' }; $flyctl = $null; $flyctl = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Get-Command flyctl.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Path; Arguments = 'secrets import --app APP'; WorkingDirectory = $PWD.ProviderPath; UseShellExecute = $false; RedirectStandardInput = $true }); if (-not $flyctl) { throw 'flyctl did not start, so nothing was sent to Fly.io' }; $flyctl.StandardInput.Write("CAKE_SERVER_TIMING_SECRET=$secret"); $flyctl.StandardInput.Close(); $flyctl.WaitForExit(); if ($flyctl.ExitCode) { throw "flyctl exited with $($flyctl.ExitCode)" }
+$secret = ssh SERVER docker compose -f agentcake-0.6.7/docker-compose.yml exec -T agentcake python3 -I -m agentcake secret print; if ($LASTEXITCODE -ne 0 -or -not $secret -or $secret -isnot [string]) { throw 'No secret was read, so nothing was sent to Fly.io' }; if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }; if ([Console]::InputEncoding.GetPreamble().Length) { throw 'Windows PowerShell would put a byte order mark before the secret, so nothing was sent to Fly.io' }; $flyctl = $null; $flyctl = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Get-Command flyctl.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Path; Arguments = 'secrets import --app APP'; WorkingDirectory = $PWD.ProviderPath; UseShellExecute = $false; RedirectStandardInput = $true }); if (-not $flyctl) { throw 'flyctl did not start, so nothing was sent to Fly.io' }; $flyctl.StandardInput.Write("CAKE_SERVER_TIMING_SECRET=$secret"); $flyctl.StandardInput.Close(); $flyctl.WaitForExit(); if ($flyctl.ExitCode) { throw "flyctl exited with $($flyctl.ExitCode)" }
 ```
 
 | Value | Replace with |
@@ -1268,7 +1269,7 @@ works out the likely intent of every session again with them, older sessions inc
 
 Run each command of this part on that AgentCake: on this computer as written, or on the server through
 `ssh <server>` in the `docker compose exec` form above, such as
-`ssh <server> docker compose -f agentcake-0.6.6/docker-compose.yml exec agentcake python3 -I -m agentcake config set shop_product_paths '/p/, /item/'`.
+`ssh <server> docker compose -f agentcake-0.6.7/docker-compose.yml exec agentcake python3 -I -m agentcake config set shop_product_paths '/p/, /item/'`.
 
 First, run `agentcake config get`. If it shows a value other than `""` for `shop_product_paths`, `shop_cart_paths`,
 `shop_checkout_paths` or `shop_order_paths`, the site owner already set the shop's pages: leave all four as they are.

@@ -25,12 +25,12 @@ from urllib.parse import urlsplit
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(TESTS), TESTS]
 from agentcake import config, geoip, liveness, netfacts, paths, routes  # noqa: E402  (needs the path above)
-from agentcake import updates, wording  # noqa: E402
+from agentcake import judge_stops, restart_loop, updates, wording  # noqa: E402
 from agentcake.detect import lists  # noqa: E402
 from cake_server import PREFIX, ROOT, SERVER_MD, documented_public_routes, free_port, read, run_cli  # noqa: E402
 from deploy_files import (CADDYFILE, COMPOSE_FILE, DOCKERIGNORE, caddyfile, compose_file,  # noqa: E402
-                          dockerfile_instructions, final_stage, instruction_values, mounts, unit_data_folder,
-                          unit_file)
+                          dockerfile_instructions, final_stage, instruction_values, minimum_caddies, mounts,
+                          unit_data_folder, unit_file)
 
 PYPROJECT = os.path.join(ROOT, "pyproject.toml")
 STORAGE_FILE = os.path.join(paths.PACKAGE_DIR, "data", "storage.json")
@@ -48,7 +48,6 @@ RUN_OPERATORS = re.compile(r"&&|\|\||;|\|")  # SHELL_OPERATORS as a RUN line wri
 OFFLINE_BUILD_COMMANDS = ("groupadd", "useradd", "install")
 PACKAGE_NAME = "agentcake"
 MINIMUM_PYTHON = re.compile(r"`?\b[Pp]ython3?`?\s+(\d+\.\d+) or (?:newer|later)")
-MINIMUM_CADDY = re.compile(r"\bCaddy (\d+)\.(\d+) or newer")
 CADDY_IMAGE = re.compile(r"^caddy:(\d+)\.(\d+)\.(\d+)(?:-[\w.]+)?$")  # an exact release, never caddy:2 or latest
 COMPOSE_SERVICE = re.compile(r"docker compose (?:exec|restart|stop|start|up|logs|run)((?: -{1,2}[\w-]+)*) ([a-z][\w-]*)")
 # The volume a `docker volume inspect` names, after any options and their quoted values (-f '{{ .Mountpoint }}').
@@ -179,14 +178,16 @@ class DocumentsMatchCode(unittest.TestCase):
     def test_data_files_in_server_md_are_the_ones_written(self):
         """Everything the data folder can hold is listed, and nothing else: the paths.*_file functions, the replay and
         backup folders of data/storage.json, the folders an update writes (the lists, and on a server the city
-        database), the record and lock of the updates (updates.py), and the restarts serve's watch made
-        (liveness.py)."""
+        database), the record and lock of the updates (updates.py), the restarts serve's watch made (liveness.py),
+        the mark of its young background work (restart_loop.py), and the judgements that stopped serve and the
+        sessions set aside for them (judge_stops.py)."""
         written = {os.path.basename(f()) for name, f in vars(paths).items()
-                   if callable(f) and name.endswith(("_file", "_dir"))}
+                   if callable(f) and name.endswith(("_file", "_dir"))} | {judge_stops.SETTINGS["file"]}  # judging
         storage = json.loads(read(STORAGE_FILE))
         written |= {storage["replay_dir"], storage["backup_dir"], os.path.basename(lists.user_root()),
                     os.path.basename(geoip.user_folder()), updates.settings()["state_file"],
-                    updates.settings()["lock_file"], liveness.settings()["restarts_file"]}
+                    updates.settings()["lock_file"], liveness.settings()["restarts_file"],
+                    restart_loop.settings()["work_file"]}
         listed = {name.rstrip("/") for name in first_column_names(section(self.server_md, "The data folder"))}
         self.assertEqual(listed, written)
 
@@ -232,7 +233,7 @@ class DocumentsMatchCode(unittest.TestCase):
 
     # ---------------------------------------------------------------------------------------- Dockerfile
     def test_image_is_python_3_14_slim(self):
-        self.assertEqual(self.base_image, "python:3.14-slim")
+        self.assertEqual(self.base_image.partition("@")[0], "python:3.14-slim")
 
     def test_image_runs_as_a_user_not_root(self):
         user = instruction_values(self.final_stage, "USER")[-1].split(":")[0]
@@ -295,7 +296,7 @@ class DocumentsMatchCode(unittest.TestCase):
 
 
 class SubdomainRouteMatchesServerMd(unittest.TestCase):
-    """docker-compose.yml and deploy/Caddyfile, the subdomain route's two files, do what SERVER.md says they do."""
+    """docker-compose.yml and the subdomain route's two Caddyfiles do what SERVER.md says they do."""
 
     @classmethod
     def setUpClass(cls):
@@ -334,16 +335,16 @@ class SubdomainRouteMatchesServerMd(unittest.TestCase):
             self.assertTrue((settings or {}).get("name"), f"volume {volume} has no name of its own")
 
     def test_caddy_is_a_pinned_version_that_reads_the_caddyfile(self):
-        """SERVER.md names the least Caddy the Caddyfile needs (trusted_proxies_strict came with 2.8)."""
+        """SERVER.md names the least Caddy the route needs (2.11.6 ends a stalled upload over HTTP/3 too)."""
         image = CADDY_IMAGE.match(self.services["caddy"]["image"])
         self.assertTrue(image, self.services["caddy"]["image"])
-        least = {tuple(map(int, found)) for found in MINIMUM_CADDY.findall(self.server_md)}
+        least = minimum_caddies(self.server_md)
         self.assertEqual(len(least), 1, least)
-        self.assertGreaterEqual(tuple(map(int, image.groups()[:2])), least.pop())
+        self.assertGreaterEqual(tuple(map(int, image.groups()[:3])), least.pop())
 
     def test_caddy_reads_this_caddyfile_and_keeps_its_certificates(self):
-        mounts_of_caddy = mounts(self.services["caddy"])
-        source = os.path.normpath(os.path.join(os.path.dirname(COMPOSE_FILE), mounts_of_caddy["/etc/caddy/Caddyfile"]))
+        mounts_of_caddy, imported = mounts(self.services["caddy"]), "/etc/caddy/agentcake.caddyfile"
+        source = os.path.normpath(os.path.join(os.path.dirname(COMPOSE_FILE), mounts_of_caddy[imported]))
         self.assertEqual(source, CADDYFILE)
         self.assertIn(f"`{os.path.relpath(CADDYFILE, ROOT).replace(os.sep, '/')}`", self.server_md)
         self.assertIn(mounts_of_caddy["/data"], self.volumes)
@@ -388,10 +389,11 @@ class SubdomainRouteMatchesServerMd(unittest.TestCase):
         self.assertEqual(self.caddy["headers"][netfacts.lb_headers()["ip"]], "{client_ip}")
 
     def test_caddy_reads_the_visitors_address_behind_cloudflare(self):
-        """Two special cases: with Cloudflare's proxy on, the Caddyfile trusts its ranges and reads CF-Connecting-IP."""
+        """Behind Cloudflare's proxy AgentCake's site, and no other site of its Caddy, reads CF-Connecting-IP."""
         self.assertIn("CF-Connecting-IP", self.server_md)
-        self.assertRegex(self.caddy["global"], r"trusted_proxies\s")
-        self.assertRegex(self.caddy["global"], r"client_ip_headers[^\n]*\bCF-Connecting-IP\b")
+        self.assertEqual(self.caddy["cloudflare_headers"][netfacts.lb_headers()["ip"]],
+                         "{http.request.header.CF-Connecting-IP}")
+        self.assertNotRegex(self.caddy["global"], r"trusted_proxies|client_ip_headers")
 
 
 if __name__ == "__main__":

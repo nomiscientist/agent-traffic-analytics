@@ -38,7 +38,8 @@ of: its page views in all its tabs, its visitor, source, device and place from i
                (web_time.py: each page load and each new path; all includes bots, as the dashboard's All cards do)
     active_time {"all" | "agent" | "human" | "bot": {"active_ms", "total_ms"} or null}: Microsoft Clarity's Active
                time spent, the average of the sessions' time less the time their page was hidden (web_time.active;
-               over a session's tabs the union of the time each was shown, web_sessions.py), and their average time;
+               over a session's tabs the union of the time each was shown, web_sessions.py, kept with the session once
+               worked out: visit_time.py), and their average time;
                all of the range's sessions, and its Agent, Human and Bot ones; null without
     time_zone  what the Trends chart's note calls the timezone its days and hours are in, AgentCake's
                (timezone.short): "PST", "UTC", "UTC+05:45"
@@ -77,7 +78,7 @@ of: its page views in all its tabs, its visitor, source, device and place from i
 """
 from collections import defaultdict
 
-from agentcake import codecs, config, geoip, intent, judging, store, timezone, web_props
+from agentcake import codecs, config, geoip, intent, judging, store, timezone, visit_time, web_props
 from agentcake.api import answers, periods, places, visits, web_dimensions, web_sessions
 from agentcake.api.visits import AGENT_VERDICT, VERDICT
 from agentcake.datafiles import load
@@ -105,11 +106,12 @@ def view(request):
     try:
         fill(con, scope)  # first: it writes, and the reads are one snapshot, so that no session shows two ways
         with visits.snapshot(con):
-            sessions = web_sessions.load(con, scope)
+            sessions, worked_out = web_sessions.load(con, scope)
             _count_as(sessions, first_hashes(con))
             paths = _paths(con, scope)
     finally:
         con.close()
+    visit_time.keep(worked_out)  # once the read is over, if that waits for nothing: the next answer reads them
     place = places.answer(c)
     counted = [session for session in sessions if session["verdict"] in COUNTED]
     return answers.ok({"visitors": visitors(sessions), "page_views": page_views(sessions),

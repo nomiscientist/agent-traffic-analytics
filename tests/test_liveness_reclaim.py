@@ -172,6 +172,10 @@ class Round(unittest.TestCase):
 
     def failing(self, memory, now):
         self.reclaims = []
+        # its thread fails on purpose, and Python's own hook says so in the log, as it does in serve's
+        hook = mock.patch.object(threading, "excepthook", threading.__excepthook__)
+        hook.start()
+        self.addCleanup(hook.stop)
 
         def reclaim():
             self.reclaims.append(True)

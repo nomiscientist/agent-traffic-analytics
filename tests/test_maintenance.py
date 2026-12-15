@@ -25,7 +25,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import cake_home  # noqa: E402
-from agentcake import files, maintenance, replay_chunks, store, streams  # noqa: E402
+from agentcake import files, judge_stops, maintenance, replay_chunks, store, streams  # noqa: E402
 from agentcake.storage_config import EPOCH, ONE_MS, SETTINGS, ms_from_days  # noqa: E402
 from windows_fixtures import in_use  # noqa: E402
 
@@ -149,6 +149,20 @@ class Rounds(unittest.TestCase):
             maintenance.Upkeep(probes=Probes()).tick(quiet)
         self.assertEqual(self.count("SELECT MIN(archived) FROM chunks WHERE session_id='old'"), 1, "the night work ran")
 
+    def test_a_failing_round_of_active_times_holds_back_none_of_the_rest(self):
+        """Working out the sessions' active times fails as a whole (the database locked or the disk full): the night
+        work runs all the same, the failure goes to cake.log, and the next round tries again (visit_time.py)."""
+        quiet = self.night + SETTINGS["recompress_quiet_ms"]
+        log, upkeep = io.StringIO(), maintenance.Upkeep(probes=Probes())
+        with mock.patch("agentcake.visit_time.refresh", side_effect=OSError("a failing round of times")) as timed, \
+                contextlib.redirect_stderr(log):
+            upkeep.tick(quiet)
+            self.assertEqual(self.count("SELECT MIN(archived) FROM chunks WHERE session_id='old'"), 1,
+                             "the night work ran")
+            upkeep.tick(quiet + SETTINGS["maintenance_tick_ms"])
+        self.assertEqual(timed.call_count, 2, "the next round tried again")
+        self.assertIn("a failing round of times", log.getvalue())
+
     def replay_bytes(self):
         """The bytes of every replay file."""
         return sum(os.path.getsize(os.path.join(folder, name))
@@ -226,6 +240,27 @@ class Rounds(unittest.TestCase):
 
 
 class Thread(unittest.TestCase):
+    def setUp(self):
+        cake_home.scratch(self.addCleanup)  # its first round writes the judging's state (judging.json) there
+        # maintenance.start's settle() arms the judgements' guard for the whole process: a test after it that stops
+        # serve's listeners or judges would write judging.json into whatever data folder it has then
+        self.addCleanup(judge_stops.STATE.update, {"armed": False})
+
+    def test_the_basis_of_the_active_times_is_read_as_it_starts(self):
+        """From the files the process started from, before any round: an upgrade in place meanwhile (pip, a checkout
+        pulled) would put the new files' basis on the times the old code works out, which the new code would then
+        trust (visit_time.py)."""
+        with mock.patch("agentcake.visit_upgrade.step"), mock.patch.object(maintenance.Upkeep, "tick"), \
+                mock.patch("agentcake.visit_time.basis") as basis:
+            stop = maintenance.start(dict(SETTINGS, maintenance_tick_ms=3_600_000))
+            try:
+                basis.assert_called_once_with()
+            finally:
+                stop.set()
+                for thread in threading.enumerate():
+                    if thread.name == "cake-upkeep":
+                        thread.join(WAIT_S)
+
     def test_a_round_whose_error_cannot_be_written_to_the_log_does_not_end_the_thread(self):
         """The disk is full: a round fails, and so does writing its error to cake.log, which is stderr under `agentcake
         start`. The thread must go on, for the rounds that come once there is room again (sealing, judging, freeing

@@ -3,7 +3,9 @@
 Name priority, highest first:
   1 verified: a Web Bot Auth signature checked with the signer's key, the operator's published range, reverse DNS;
   2 a page product rule (env_rules.json, kind product: Muse, Grok Bot, Codex, Cursor, Cloudflare Browser Run, ...);
-  3 a self-reported name: the User-Agent, navigator.platform or Signature-Agent, when they agree;
+  3 a self-reported name: the User-Agent, navigator.platform or Signature-Agent, when they agree; when that name is a
+    browser people also use by hand, a declared tool whose browser a person can act in too (Cloudflare Browser Run)
+    comes first, at level 5's certainty and with its reasons, as its product rule (level 2) would;
   4 an extension's own trace that points to its product, once the trace counts (a soft one: agent behaviour or
     another trace must back it; env_rules.json has none since Claude in Chrome's became name-only, level 6);
   5 an automation tool's own trace (Playwright, Puppeteer or Selenium globals, the frames the DOM-lookup watch sees),
@@ -38,15 +40,23 @@ drive Playwright or the DevTools protocol) stay unnamed: a name is never guessed
 its own reason, which says that an AI tool working for a human or a script may run it, in place of the automated
 browser's sentence, which says that no tool shows.
 
-A browser people also use by hand (a kind marked "browser" in kinds.json, such as an AI desktop app's own browser,
-named by its User-Agent or by a product rule) says where the page is open, not who acts in it. Its name never counts
-toward the class (strong_name, class_evidence; the name layer finds no agent in it) and its product rule is a fact for
-neither side (env_reasons): automation traces and behaviour decide, as in any other browser, and when they find an
-agent, the browser's name is the agent's (levels 2 and 3) unless another product's rule names it. A rule its list entry
-says that browser matches by design (names.json "by_design", measured) is left out (unexplained): it says nothing about
-automation in that browser.
+A browser people also use by hand (a kind marked "browser" in kinds.json, such as an AI desktop app's own browser, named
+by its User-Agent or by a product rule) says where the page is open, not who acts in it. Its name never counts toward
+the class (strong_name, class_evidence; the name layer finds no agent in it) and its product rule is a fact for neither
+side (env_reasons): automation traces and behaviour decide, as in any other browser, and when they find an agent, the
+browser's name is the agent's (levels 2 and 3) unless another product's rule names it, or a declared tool a person can
+act in too, which the class then rests on (strong_name). A rule its list entry says that browser matches by design
+(names.json "by_design", measured) is left out (unexplained): it says nothing about automation in that browser.
 
-    strong_name(identity, hits, lists_) -> entry or None   levels 1 to 3, which the class depends on (verdict.py)
+A tool anyone runs (a kind marked "generic", such as Headless Chrome) that the session declares names the agent only at
+level 5, and when nothing else names the session, for the class it only says that the browser is automated
+(verdict.py rule 4). One whose browser a person can act in too (verdict.json "mixed" "person_can_act": Cloudflare
+Browser Run, through its Live View) is the exception: when nothing else names the session, its declaration names the
+agent for the class (strong_name), as its rule or its signature would, and behaviour decides who acted.
+
+    strong_name(identity, hits, lists_, rule=None) -> entry or None   levels 1 to 3, which the class depends on
+                       (verdict.py), or the tool a person can act in that the session declares (level 5 for the
+                       name); rule: verdict.json "mixed"
     attribute(identity, cls, row, traces, automation, lists_, settings=None, marked=False, hits=(), indicated=False)
                        -> Attribution
     env_candidates(hits, settings, naming=None) -> rows for the labels table: the names environment hits point to
@@ -116,9 +126,12 @@ def name_only(hits):
     return [hit for hit in hits if hit.strength == WEAK and hit.suggests]
 
 
-def strong_name(identity, hits, lists_):
-    """A verified name, else the product all product rules agree on, else a declared one (None if impersonated); a
-    browser people also use by hand is none of them (see the module docstring)."""
+def strong_name(identity, hits, lists_, rule=None):
+    """A verified name, else the product all product rules agree on, else a declared one, else a tool anyone runs whose
+    browser a person can act in too (rule: verdict.json "mixed", its "person_can_act") that the session declares, which
+    names the agent as its rule or its signature would: the first when it declares several, any of which gives the
+    class the same way (None if impersonated); a browser people also use by hand is none of them (see the module
+    docstring)."""
     if identity.status == VERIFIED:
         return identity.entry
     products = [entry for entry in _distinct(_entries(lists_, [hit.names for hit in hits
@@ -126,7 +139,17 @@ def strong_name(identity, hits, lists_):
                 if not entry.get("browser")]
     if len(products) == 1:
         return products[0]
-    return None if _is_browser(identity.entry) else identity.entry
+    declared = None if _is_browser(identity.entry) else identity.entry
+    acting = _acting(identity, rule)
+    return declared or (acting[0] if acting else None)
+
+
+def _acting(identity, rule):
+    """The tools anyone runs whose browser a person can act in too (rule: verdict.json "mixed", its "person_can_act")
+    that the session declares; none when a name is impersonated."""
+    if identity.status == IMPERSONATION:
+        return []
+    return [entry for entry in identity.generic if entry["id"] in (rule or {}).get("person_can_act", {})]
 
 
 def browser_rules(hits, lists_):
@@ -143,10 +166,13 @@ def unexplained(hits, identity):
 
 def class_evidence(identity):
     """The kinds of evidence the name and verification layers give the class: a browser's declared name gives none,
-    the published agent range its address is in still counts."""
+    the published agent range its address is in still counts; a tool anyone runs that the session declares gives a
+    declared name's when they give nothing else, whatever names the class (beside a product rule, which is as sure,
+    the confidence is the same)."""
+    kinds = list(identity.evidence)
     if _is_browser(identity.entry) and identity.status != VERIFIED:
-        return [kind for kind in identity.evidence if kind != DECLARED]
-    return list(identity.evidence)
+        kinds = [kind for kind in kinds if kind != DECLARED]
+    return kinds or [DECLARED] * bool(identity.generic)
 
 
 def row_of(named, identity, browsers, lists_):
@@ -169,7 +195,8 @@ def env_reasons(hits, neutral, naming=None):
 
 def attribute(identity, cls, row, traces, automation, lists_, settings=None, marked=False, hits=(), indicated=False):
     """The Attribution of a session whose class is already decided (see the module docstring)."""
-    rule = (settings or datafiles.load(SETTINGS_FILE))["attribution"]
+    settings = settings or datafiles.load(SETTINGS_FILE)
+    rule = settings["attribution"]
     if cls == BOT:
         level, method = ("verified", identity.via) if identity.status == VERIFIED else (DECLARED, DECLARED)
         return Attribution(identity.entry, rule["certainty"][level], method)
@@ -177,9 +204,12 @@ def attribute(identity, cls, row, traces, automation, lists_, settings=None, mar
         return Attribution(row=row)
     namers = name_only(traces)  # level 6: only when no level above finds a name
     traces = [hit for hit in traces if hit not in namers]
+    # a tool a person can act in names the class (strong_name) before a browser's own name, as its product rule would
+    acting = _acting(identity, settings.get("mixed")) if _is_browser(identity.declared) else []
     levels = (("verified", identity.via, [identity.entry] if identity.status == VERIFIED else []),
               ("product_rule", "product-rule",
                _agents_first(_entries(lists_, [h.names for h in traces if h.kind == PRODUCT]))),
+              ("automation_trace", DECLARED, acting),
               (DECLARED, DECLARED, [identity.declared] if identity.declared and identity.status != IMPERSONATION
                else []),
               ("extension_trace", "extension-trace", _entries(lists_, [h.suggests for h in traces])),

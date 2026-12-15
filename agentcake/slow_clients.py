@@ -2,8 +2,10 @@
 sent a byte now and then (slowloris) used to hold a thread, and its connection, for as long as it liked.
 
 A request's line and headers are due within header_s of when they began to be read, and its body within body_idle_s of
-when its reading began, plus a second for every body_min_rate_bytes_per_s bytes it has sent since; no read waits longer
-than wait_s, and the client must take each answer within wait_s (data/listener.json says where each number comes from).
+when its reading began, plus a second for every body_min_rate_bytes_per_s bytes it has sent since; on a listener that
+faces the internet (listener_cap.Bounded: each connection holds one of a bounded number of places) within body_most_s at
+most, whatever its pace; no read waits longer than wait_s, and the client must take each answer within wait_s
+(data/listener.json says where each number comes from).
 Deadline is the reading end of a connection, read against those deadlines; Sender is its writing end. Both raise
 TooSlow for a client too slow, which the listener drops without an answer or a line in the log. Deadlines is the part
 of every listener's handler (server.LocalHandler, which the others subclass) that puts them in place and sets each
@@ -13,6 +15,7 @@ import io
 from time import monotonic
 
 from agentcake.datafiles import load
+from agentcake.listener_cap import Bounded
 
 
 class TooSlow(TimeoutError):
@@ -23,25 +26,29 @@ class TooSlow(TimeoutError):
 
 class Deadline(io.RawIOBase):
     """The reading end of a connection, read against the request's deadline: each read waits no longer than what is
-    left of it, nor than wait_s, and one due past it, or whose wait runs out, raises TooSlow. begin(seconds) sets a fixed
-    deadline (a request's line and headers); begin(seconds, rate) one that moves a second later for every rate bytes
-    read since it began (a body: a slow but steady client is read whole, one that sends a byte now and then is not)."""
+    left of it, nor than wait_s, and one due past it, or whose wait runs out, raises TooSlow. begin(seconds) sets a
+    fixed deadline (a request's line and headers); begin(seconds, rate) one that moves a second later for every rate
+    bytes read since it began (a body: a slow but steady client is read whole, one that sends a byte now and then is
+    not); begin(seconds, rate, most) one that moves so up to most seconds after it began, and no further."""
 
     def __init__(self, connection, wait_s):
         super().__init__()
         self.connection, self.wait_s = connection, wait_s
-        self.until, self.rate, self.read_since = None, None, 0
+        self.until, self.rate, self.read_since, self.last = None, None, 0, None
 
     def readable(self):
         return True
 
-    def begin(self, seconds, rate=None):
-        self.until, self.rate, self.read_since = monotonic() + seconds, rate, 0
+    def begin(self, seconds, rate=None, most=None):
+        began = monotonic()
+        self.until, self.rate, self.read_since = began + seconds, rate, 0
+        self.last = None if most is None else began + most
 
     def readinto(self, buffer):
         left = self.wait_s
         if self.until is not None:
-            left = self.until + (self.read_since / self.rate if self.rate else 0) - monotonic()
+            due = self.until + (self.read_since / self.rate if self.rate else 0)
+            left = (due if self.last is None else min(due, self.last)) - monotonic()
             if left <= 0:
                 raise TooSlow("the request did not arrive in time")
         self.connection.settimeout(min(left, self.wait_s))
@@ -101,7 +108,10 @@ class Deadlines:
         super().handle_one_request()
 
     def read_body(self, n):
-        """The request's body, n bytes, due within body_idle_s and then at body_min_rate_bytes_per_s."""
+        """The request's body, n bytes, due within body_idle_s and then at body_min_rate_bytes_per_s; on a listener that
+        faces the internet within body_most_s at most, so that a client at that rate holds a place there no longer (a
+        body of public_max_body_bytes at 500 bytes a second takes over half an hour)."""
         limits = load("data/listener.json")
-        self.reader.begin(limits["body_idle_s"], limits["body_min_rate_bytes_per_s"])
+        most = limits["body_most_s"] if isinstance(self.server, Bounded) else None
+        self.reader.begin(limits["body_idle_s"], limits["body_min_rate_bytes_per_s"], most)
         return self.rfile.read(n)

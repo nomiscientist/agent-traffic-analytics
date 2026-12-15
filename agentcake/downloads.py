@@ -10,7 +10,8 @@ a signer's keys among them. A connection that ends before the body does fails th
 short never passes for the whole one: http.client's read(amt) hands over a body shorter than its Content-Length as if it
 were whole, and raises IncompleteRead (an HTTPException, not an OSError) for a chunked one cut off.
 
-    urlopen(request, timeout) -> the answer, as urllib.request.urlopen gives it
+    urlopen(request, timeout) -> the answer, as urllib.request.urlopen gives it; an error answer is raised as urllib's
+                              HTTPError already closed, its status, reason and headers kept
     check_whole(answer, received)   CutShort when fewer bytes came than the answer's Content-Length announced
     attempts(url, retries, once, failed) -> once()'s answer, tried retries + 1 times while it fails with one of
                               ATTEMPT_ERRORS; after the last, failed(<url>: <its error>) is raised (each fetcher's
@@ -65,4 +66,11 @@ _OPENER = urllib.request.build_opener(_SameHostRedirects)  # the default handler
 
 
 def urlopen(request, timeout):
-    return _OPENER.open(request, timeout=timeout)
+    """The answer; an error answer is raised as urllib's HTTPError closed, with its status, reason and headers: no
+    caller may read an error's body, and none does. Left open, the garbage collector would close it, and Python 3.14
+    and later warn (ResourceWarning) when it does."""
+    try:
+        return _OPENER.open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise

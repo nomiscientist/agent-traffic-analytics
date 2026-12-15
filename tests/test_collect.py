@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
 import cake_home  # noqa: E402
 from agentcake import collect, config, edge_secret, edge_token, evidence, server, store, streams  # noqa: E402
-from agentcake.detect import lists, verdict, webbotauth  # noqa: E402
+from agentcake.detect import lists, rrweb_events, verdict, webbotauth_sessions  # noqa: E402
 from agentcake.responses import Request  # noqa: E402
 from api_client import Client  # noqa: E402
 import cake_server  # noqa: E402
@@ -92,7 +92,8 @@ class WebBotAuth(CollectCase):
         super().setUp()
         import test_webbotauth as signing  # the repository's test signer (RFC 8032), keyed for chatgpt.com here
         self.signing = signing
-        verifier = webbotauth.SessionVerifier({"chatgpt.com": [signing.AGENT.jwk]}, clock=lambda: signing.NOW + 10)
+        verifier = webbotauth_sessions.SessionVerifier({"chatgpt.com": [signing.AGENT.jwk]},
+                                                       clock=lambda: signing.NOW + 10)
         patcher = mock.patch.object(collect, "_session_verifier", return_value=verifier)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -148,6 +149,50 @@ class WebBotAuth(CollectCase):
         self.assertEqual(cake_server.http(url, body, headers, "POST")[0], 204)
         found = json.loads(self.one("SELECT facts FROM requests WHERE session_id=?", SID)[0])["wba"]
         self.assertEqual((found["outcome"], found["code"], found["signer"]), ("verified", "verified", "chatgpt.com"))
+
+    def public_collect(self):
+        """The address of collect on server mode's public listener, answering in a thread."""
+        public = server.Listener(("127.0.0.1", 0), server.PublicHandler)
+        self.addCleanup(public.server_close)
+        threading.Thread(target=public.serve_forever, kwargs={"poll_interval": cake_server.POLL_S}, daemon=True).start()
+        self.addCleanup(public.shutdown)
+        return f"http://127.0.0.1:{public.server_address[1]}/cake/collect"
+
+    def upload_signed(self, url, seq, label="sig1", broken=False):
+        """Upload seq of the session SID to url, signed under label as ChatGPT agent signs; broken: with one bit of
+        the signature changed, so that it fails the check as a signature whose signed part a proxy rewrote does."""
+        signing = self.signing
+        pairs = signing.sign([("Host", "shop.example")], signing.AGENT, label,
+                             ('"@authority"', f'"signature-agent";key="{label}"'), "https://chatgpt.com")
+        if broken:
+            pairs = signing.flip_signature_bit(signing.request(pairs)).headers
+        self.assertEqual(cake_server.http(url, json.dumps(batch(seq=seq)).encode(), dict(pairs), "POST")[0], 204)
+
+    def stored(self):
+        """(outcome, label) of the Web Bot Auth result kept with each request of SID, in the order they came."""
+        rows = self.con.execute("SELECT facts FROM requests WHERE session_id=? ORDER BY rowid", (SID,)).fetchall()
+        return [(found["outcome"], found["label"]) for found in (json.loads(facts)["wba"] for facts, in rows)]
+
+    def test_a_valid_signature_after_a_broken_one_verifies_the_session(self):
+        """Two uploads of one session to the public listener: the first one's signature is broken, the second arrives
+        as its agent signed it. The second is checked and verifies, and collect's verdict of the session names its
+        agent, verified by its signature."""
+        config.save_user(public_judge_interval_ms=0)  # collect judges each upload
+        url = self.public_collect()
+        self.upload_signed(url, 0, broken=True)
+        self.upload_signed(url, 1)
+        self.assertEqual(self.stored(), [("invalid", "sig1"), ("verified", "sig1")])
+        name, detail = self.one("SELECT agent_name, verdict_detail FROM sessions WHERE id=?", SID)
+        detail = json.loads(detail)  # chatgpt: the name signers.json gives the signer chatgpt.com
+        self.assertEqual((name, detail["verification"], detail["name_method"]), ("chatgpt", "verified", "signature"))
+
+    def test_each_upload_of_a_session_whose_signature_keeps_failing_keeps_its_own_result(self):
+        """Each upload of a session whose signature keeps failing is checked, and keeps its own result: each is signed
+        under a label of its own here."""
+        url = self.public_collect()
+        for seq, label in enumerate(("a", "b")):
+            self.upload_signed(url, seq, label, broken=True)
+        self.assertEqual(self.stored(), [("invalid", "a"), ("invalid", "b")])
 
 
 class VerifierKeys(CollectCase):
@@ -330,9 +375,10 @@ class Judged(CollectCase):
                   for event in client.get(f"/api/session/{SID}/replay", chunk=str(n)).body["events"]]
         self.assertEqual(replay, events)
         # collect judged the first upload, the later ones fell inside judge_interval_ms, and opening the replay
-        # judged the session again on everything it sent, read from its chunks
+        # judged the session again on everything it sent, read from its chunks (of each event, what is read of it)
         case, raw, rrweb = evidence.session_evidence(self.con, SID)
-        self.assertEqual((raw, rrweb), ([], events))
+        self.assertEqual((raw, rrweb), ([], [rrweb_events.input_or_meta(event) for event in events]))
+        self.assertEqual(rrweb_events.events_from_rrweb(rrweb), rrweb_events.events_from_rrweb(events))
         expected = verdict.judge(case, raw=raw, rrweb=rrweb)
         row = self.one("SELECT verdict_class, agent_row, agent_name, human_pct, agent_pct, judged_ms >= end_ms "
                        "FROM sessions WHERE id=?", SID)

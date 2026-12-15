@@ -7,7 +7,8 @@ downloads and converts never loads into serve, the child's memory goes back to t
 holds serve's GIL. These tests start real processes: tests/update_child.py, child() with test_updates.py's offline
 downloads and the test's clock; and the real child_command(), from this checkout and from a copy of the package in
 another folder (as a wheel's site-packages, or the folder agentcake.pyz unpacks into), on a computer, where the city
-database part is skipped and nothing is downloaded.
+database part is skipped and nothing is downloaded. On Windows, which is no server (geoip.server_system), the city
+database part is never due, even with the server's settings.
 
 Checks: the due parts run in another process, which records the run itself, at the lowest CPU priority while serve
 keeps its own (on Windows, which has no nice value, it starts at the lowest priority class, with no window, and never
@@ -81,9 +82,10 @@ class InAnotherProcess(Child):
         child_pid = int(self.noted("pid"))
         self.assertNotEqual(child_pid, os.getpid())
         last = updates.status(self.c)["last"]
-        self.assertEqual((last["how"], last["ok"], last["parts"]),
-                         (updates.AUTO, True, {updates.LISTS: updates.UPDATED, updates.PLACES: updates.UPDATED}))
-        self.assertIsNotNone(geoip.database())
+        server = geoip.server_system()  # Windows is no server: there the city database is never due, nor opened
+        parts = {updates.LISTS: updates.UPDATED, **({updates.PLACES: updates.UPDATED} if server else {})}
+        self.assertEqual((last["how"], last["ok"], last["parts"]), (updates.AUTO, True, parts))
+        self.assertEqual(geoip.database() is not None, server)
 
     @unittest.skipUnless(hasattr(os, "getpriority"), NO_NICE)
     def test_the_update_runs_at_the_lowest_cpu_priority_and_serve_keeps_its_own(self):
@@ -91,7 +93,9 @@ class InAnotherProcess(Child):
         priority, collect, the local page and the container's health check waited for it."""
         serves = os.getpriority(os.PRIO_PROCESS, 0)
         updates.check(self.c, NOW, command=self.stand_in("ok"))
-        self.assertEqual(int(self.noted("nice")), LOWEST_PRIORITY)
+        # never a higher priority than serve's own: serve already at nice 20 (macOS allows it, Linux stops at 19), as
+        # in a test run started under two nice -n 10, keeps its child at 20
+        self.assertEqual(int(self.noted("nice")), max(serves, LOWEST_PRIORITY))
         self.assertEqual(os.getpriority(os.PRIO_PROCESS, 0), serves)
 
     @unittest.skipUnless(hasattr(os, "getsid"), NO_SESSIONS)
@@ -167,7 +171,7 @@ class Faults(Child):
                          (updates.AUTO, False, {updates.LISTS: updates.FAILED, updates.PLACES: updates.FAILED}))
         self.assertIn("SIGKILL", record["error"])
         self.assertEqual(updates.status(self.c)["failures"], 1)
-        self.assertEqual(updates.due(self.c, NOW), [], "a failed part waits retry_after_s, as any failure")
+        self.assertEqual(updates.due(self.c, NOW), [], "a failed part waits before its next try, as any failure")
 
     def test_a_child_that_exits_with_another_status_is_a_failed_run(self):
         record = updates.check(self.c, NOW, command=self.stand_in("exit"))

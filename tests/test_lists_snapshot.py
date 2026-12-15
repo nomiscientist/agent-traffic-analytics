@@ -4,7 +4,8 @@
 
 The age of the lists is reported against its age limit (a clock behind the build day reads as the build day), a newer
 complete update is used and an older, broken or incomplete one is not, and an update another process wrote is used
-without a restart. Split from test_lists.py; copy_bundled and shifted make the updates other tests need too.
+without a restart. Split from test_lists.py; copy_bundled and shifted make the updates other tests need too, and
+FolderChanges.changed() has the next call read each, however fast the machine.
 """
 import datetime, json, os, shutil, sys, tempfile, unittest
 from unittest import mock
@@ -15,6 +16,7 @@ sys.path.insert(0, HERE)
 from agentcake.detect import lists, lists_recipe  # noqa: E402
 
 BUNDLED = os.path.join(HERE, "agentcake", "data", "lists")
+TICK_NS = int(lists.TICK_S * 10**9)  # data/files.json timestamp_tick_s, as lists.py reads it before a test patches it
 
 
 class StatusTest(unittest.TestCase):
@@ -93,7 +95,23 @@ class SnapshotChoiceTest(unittest.TestCase):
         self.assertEqual(lists.Lists.load(BUNDLED, user_root=self.root).location, "bundled")
 
 
-class CurrentTest(unittest.TestCase):
+class FolderChanges:
+    """Changes to the lists folder (lists.user_root()) that the next lists.current() reads, however fast this machine
+    made them: NTFS moves a folder's time in timer ticks, and current() reads a change in the tick of a read a tick
+    later (test_lists_in_use.WithinATimestampTick)."""
+
+    def changed(self, made=None):
+        """What a change to the folder gave (made), with the folder's time put a timestamp tick (TICK_NS, a whole number
+        of every file system's steps) after both its time now and the last time changed() gave it, as a change a tick
+        after the last read leaves it: later than every time a change or changed() gave the folder, so the next call
+        reads the change (a time a test gives the folder itself with os.utime is not counted)."""
+        found = os.stat(lists.user_root())
+        self.folder_ns = max(found.st_mtime_ns, getattr(self, "folder_ns", 0)) + TICK_NS
+        os.utime(lists.user_root(), ns=(found.st_atime_ns, self.folder_ns))
+        return made
+
+
+class CurrentTest(FolderChanges, unittest.TestCase):
     """current(): the lists in use for this CAKE_HOME, kept for the process until an update changes its dated copies,
     whichever process wrote it (`agentcake lists update` beside a running serve, or another serve)."""
 
@@ -110,9 +128,9 @@ class CurrentTest(unittest.TestCase):
 
     def test_an_update_another_process_wrote_is_used_without_a_restart(self):
         self.assertEqual(lists.current().location, "bundled")
-        newer = copy_bundled(lists.user_root(), shifted(5))
+        newer = self.changed(copy_bundled(lists.user_root(), shifted(5)))
         self.assertEqual(lists.current().location, newer)
-        newest = copy_bundled(lists.user_root(), shifted(6))
+        newest = self.changed(copy_bundled(lists.user_root(), shifted(6)))
         self.assertEqual(lists.current().location, newest)
 
 

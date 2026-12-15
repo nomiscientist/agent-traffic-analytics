@@ -9,10 +9,10 @@
     "directory_well_known_path": "Path of a signer's key directory on its origin (draft -01 section 8.1). A Signature-Agent URL with this path, or none, names the host.",
     "clock_skew_s": "Seconds the signer's clock and this computer's may disagree, in both directions: a signature created up to this far in the future, or expired up to this long ago, still counts as inside its window. Outside it the result is declared, never invalid.",
     "max_age_s": "A signature older than this (from created) is declared, too-old, even when its expires is later. 86400 s follows draft -01 section 5.2 (expires no more than 24 hours after created).",
-    "max_signatures": "At most this many Web Bot Auth signatures of one request are checked; each costs one Ed25519 verification.",
+    "max_signatures": "At most this many Web Bot Auth signatures of one request are checked; each costs at most one Ed25519 verification for each name the request is checked with (its Host, then the site's other names until one verifies).",
     "rejected_key_thumbprints": "Keys never trusted, by JWK thumbprint, with why. Published test keys must not be accepted in production (draft -01 section 6.8). A signature with one of them is declared, test-key.",
     "verify_budget_ms": "Most a single verification may take in pure Python (under 50 ms); tests measure the median of 100.",
-    "session_cache_size": "Sessions whose verification result SessionVerifier keeps (least recently used are dropped first).",
+    "session_cache_size": "Sessions whose verified result SessionVerifier keeps, so that their later requests are not checked again (least recently used are dropped first). No other result is kept.",
     "reasons": "Text for each reason code; {signer}, {keyid}, {label}, {claimed} and the facts of the check are filled in. $missing stands in for a value that is not known.",
     "details": "The technical words of each reason code (what was checked), shown under its reason; the same facts fill them in."
   },

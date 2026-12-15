@@ -4,7 +4,8 @@
 
 The rule: a batch arrives -> judged once; quiet for the configured time -> judged once more and final;
 new data after that -> opened again and judged; on a server a sending session is judged at most every
-public_judge_interval_ms, and opening a replay with new data catches up; a Bot known by name and a session with too
+public_judge_interval_ms, but at once for data whose signature outranks the session's kept ones, and opening a replay
+with new data catches up; a Bot known by name and a session with too
 few actions never reach the behaviour model; and the whole run opens no socket.
 """
 import os, socket, sys, unittest
@@ -101,6 +102,19 @@ class WhenToJudge(unittest.TestCase):
         self.assertEqual(self.plan.on_open(state)[0].why, "up_to_date")
         self.clock.advance(INTERVAL_MS / MS)
         self.assertEqual(self.plan.on_data(state)[0].why, "new_data")
+
+    def test_on_a_server_data_whose_signature_outranks_the_kept_ones_is_judged_inside_the_interval(self):
+        """collect.py says outranks for an upload whose Web Bot Auth result is better than every one its session kept:
+        judged at once, whatever the interval; the next data without it waits for the interval again."""
+        _, state = self.plan.on_data(schedule.State(0, 0))
+        self.clock.advance(1)
+        decision, state = self.plan.on_data(state, outranks=True)
+        self.assertEqual((decision.judge, decision.final, decision.why), (True, False, "signature"))
+        self.assertFalse(self.plan.stale(state))
+        self.clock.advance(1)
+        self.assertEqual(self.plan.on_data(state)[0].why, "waiting")
+        self.clock.advance(INTERVAL_MS / MS)
+        self.assertEqual(self.plan.on_data(state, outranks=True)[0].why, "new_data", "outside the interval: as ever")
 
     def test_opening_a_quiet_stale_session_gives_the_final_verdict(self):
         _, state = self.plan.on_data(schedule.State(0, 0))

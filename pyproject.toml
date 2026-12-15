@@ -45,9 +45,9 @@ classifiers = [
 # The project's links on PyPI, under PyPA's well-known labels; a file is linked at this release's tag, as README does.
 [project.urls]
 Source = "https://github.com/tartini-ai/agent-traffic-analytics"
-Documentation = "https://github.com/tartini-ai/agent-traffic-analytics/blob/v0.6.6/README.md"
+Documentation = "https://github.com/tartini-ai/agent-traffic-analytics/blob/v0.6.7/README.md"
 Issues = "https://github.com/tartini-ai/agent-traffic-analytics/issues"
-Changelog = "https://github.com/tartini-ai/agent-traffic-analytics/blob/v0.6.6/CHANGELOG.md"
+Changelog = "https://github.com/tartini-ai/agent-traffic-analytics/blob/v0.6.7/CHANGELOG.md"
 
 [project.scripts]
 agentcake = "agentcake.cli:main"

@@ -1,6 +1,7 @@
 """tools/release.py and tools/releasing/build.py: the command refuses a folder that is not empty and
-a tag that is not v<version> before building anything, and a commit whose lists its own list build didn't make, and
-says which tools differ from release.json "toolchain".
+a tag that is not v<version> before building anything, a commit whose lists its own list build didn't make, and a
+commit whose Dockerfile names its base image without a digest, and says which tools differ from release.json
+"toolchain".
 
     python3 -I -m unittest discover -s tests -v      (from the repository root)
 
@@ -71,6 +72,29 @@ class Refusals(unittest.TestCase):
             with self.assertRaisesRegex(ReleaseError, "release.py refresh"):
                 build.prepare(ROOT, "HEAD", tree, None, lambda line: None)
         caddy.assert_not_called()
+
+    def test_a_commit_whose_dockerfile_names_no_base_image_digest_is_refused_before_anything_is_built(self):
+        """Without the digest, the release folder's image would be built from whatever the tag names that day: not
+        the same image twice. The build stops before the local pages are built and says what to run."""
+        rule = settings()["base_image"]
+
+        def export(repository, commit, tree):
+            rel = os.path.relpath(SETTINGS_FILE, ROOT)
+            os.makedirs(os.path.dirname(os.path.join(tree, rel)), exist_ok=True)
+            shutil.copy2(SETTINGS_FILE, os.path.join(tree, rel))
+            write(tree, rule["file"], f"ARG {rule['arg']}=python:3.14-slim\nFROM ${{{rule['arg']}}}\n")
+
+        tree = os.path.join(scratch(self), "tree")
+        with mock.patch.object(source, "export", side_effect=export), \
+                mock.patch.object(source, "commit_time", return_value=calendar.timegm((2026, 12, 2, 12, 0, 0))), \
+                mock.patch.object(project_module, "Project", return_value=types.SimpleNamespace(version="1.2.3")), \
+                mock.patch.object(build.bundled_lists, "check_fresh", return_value=0), \
+                mock.patch.object(build.bundled_lists, "check_recipe"), \
+                mock.patch.object(caddyfile, "check"), \
+                mock.patch.object(build.webapp, "build") as pages:
+            with self.assertRaisesRegex(ReleaseError, r"release\.py refresh"):
+                build.prepare(ROOT, "HEAD", tree, None, lambda line: None)
+        pages.assert_not_called()
 
 
 class Toolchain(unittest.TestCase):

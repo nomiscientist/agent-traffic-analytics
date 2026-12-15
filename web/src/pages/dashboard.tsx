@@ -12,9 +12,11 @@
 // before 0.6.2, a note above them says how far the tabs that version recorded are joined into sessions (visit_upgrade).
 // Data: /api/setup (is anything recorded, by the website, and was there ever an Agent session), then /api/overview and
 // /api/web (visitors, active time spent, the Paths, Sources, Devices and Geography tables) filtered by date range (kept
-// in the URL, like PostHog 1.0's filters); Top agents asks /api/web again for one likely intent's agents when the card
-// picks one (TopAgents).
-import { useState } from "react"
+// in the URL, like PostHog 1.0's filters; a pick asks for the new range at once, useEarlyRequest, and the page under
+// the header is drawn again once, when its data is in: DashboardBody, but for the cards that ask on their own, which
+// follow the address); Top agents asks /api/web again for one likely intent's agents when the card picks one
+// (TopAgents).
+import { memo, startTransition, useOptimistic, useState } from "react"
 import { Activity, FileText, Files, Network, Plug, Timer, UsersRound } from "lucide-react"
 import { Link, useSearchParams } from "react-router"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -31,9 +33,9 @@ import { VisitUpgradeNote } from "@/components/cake/visit-upgrade"
 import { VERDICTS } from "@/components/cake/verdict"
 import { BotHelp, Taxonomy } from "@/components/cake/coverage"
 import { Loaded } from "@/components/cake/page-state"
-import { api, useApi } from "@/data/api"
+import { api, useApi, useEarlyRequest } from "@/data/api"
 import type { ActiveTime, AgentNumbers, DateRange, IntentKey, Overview, Verdict, WebAnalytics } from "@/data/types"
-import { ALL, RANGE_KEYS, readRange } from "@/lib/filters"
+import { ALL, RANGE_KEYS, pick, readRange } from "@/lib/filters"
 import { NO_VALUE, integer, mbToBytes, minutes, percent } from "@/lib/format"
 import { PRODUCT_NAME } from "@/lib/product"
 import { TAXONOMY } from "@/lib/taxonomy"
@@ -54,10 +56,16 @@ function VerdictIcon({ verdict }: { verdict: Verdict }) {
   return <Icon className={cn("size-4", VERDICT_TONE[verdict])} aria-hidden />
 }
 
-/** The date range filter, kept in the URL: the one Select the dashboard and the session list both show. */
+/** The date range filter, kept in the URL: the one Select the dashboard and the session list both show. The router draws
+ *  a new address in startTransition (react-router's HashRouter), the whole page again, which takes a while on a slow
+ *  computer; the Select says the pick at once all the same: an optimistic value, which React draws as an urgent update
+ *  and lets go of once that page is drawn (useOptimistic, React's two-state way for a control whose page follows in
+ *  startTransition). At rest it says the address's range, as before. */
 export function RangeFilter({ range, onRange }: { range: DateRange; onRange: (v: string) => void }) {
+  const [shown, show] = useOptimistic(range)
+  const choose = (value: string) => startTransition(() => { show(pick(value, RANGE_KEYS, range)); onRange(value) })
   return (
-    <Select value={range} onValueChange={onRange}><SelectTrigger aria-label="Date range"><SelectValue /></SelectTrigger>
+    <Select value={shown} onValueChange={choose}><SelectTrigger aria-label="Date range"><SelectValue /></SelectTrigger>
       <SelectContent>{RANGE_KEYS.map((r) => <SelectItem key={r} value={r}>{RANGES[r]}</SelectItem>)}</SelectContent></Select>
   )
 }
@@ -73,16 +81,26 @@ export function DashboardPage() {
   )
 }
 
+/** The dashboard's two answers for a range, asked together, and the range they are for: the page draws when both are
+ *  in. */
+const askRange = (range: DateRange, signal: AbortSignal) =>
+  Promise.all([api.overview({ range }, signal), api.web({ range }, signal)]).then(([o, web]) => ({ range, o, web }))
+
 function Dashboard({ agentEver, demoOnly }: { agentEver: boolean; demoOnly: boolean }) {
   const [params, setParams] = useSearchParams()
   const range = readRange(params)
-  const data = useApi((signal) => Promise.all([api.overview({ range }, signal), api.web({ range }, signal)]), [range])
+  const early = useEarlyRequest(askRange, range)
+  const data = useApi((signal) => early.take(range, signal), [range])
+  const pickRange = (value: string) => {
+    early.start(readRange(new URLSearchParams({ range: value })))
+    setParams((p) => { p.set("range", value); return p })
+  }
   return (
     <div className="flex flex-col gap-5">
       <h1 className="sr-only">{WORDS.dashboard}</h1>
-      <PageHeader as="h2" title={WORDS.keyMetrics} actions={<RangeFilter range={range} onRange={(value) => setParams((p) => { p.set("range", value); return p })} />} />
+      <PageHeader as="h2" title={WORDS.keyMetrics} actions={<RangeFilter range={range} onRange={pickRange} />} />
       {demoOnly && <NotConnected />}
-      <Loaded state={data} what="the dashboard">{([o, web]) => <DashboardBody o={o} web={web} range={range} agentEver={agentEver} demoOnly={demoOnly} />}</Loaded>
+      <Loaded state={data} what="the dashboard">{(answer) => <DashboardBody o={answer.o} web={answer.web} range={answer.range} agentEver={agentEver} demoOnly={demoOnly} />}</Loaded>
     </div>
   )
 }
@@ -122,7 +140,19 @@ function NotConnected() {
   )
 }
 
-function DashboardBody({ o, web, range, agentEver, demoOnly }: {
+/** Top agents in the address's range: All intents draws the dashboard's answer, of the range it is for; one likely
+ *  intent asks for its agents as soon as a date range is picked, beside the dashboard's own answers, not after them. */
+function AddressTopAgents({ agents }: { agents: AgentNumbers[] }) {
+  const [params] = useSearchParams()
+  return <TopAgents agents={agents} range={readRange(params)} />
+}
+
+/** Everything under Key metrics' header, for the range its data is for: a pick draws the page again with the new range
+ *  in the address and the Select while the old data is still on screen (the router's startTransition), which leaves
+ *  this as it was (memo: the same props), and draws it once the new range's data is in. The cards that ask on their own
+ *  follow the address, as their answers are asked for apart: the funnel's (DashboardFunnel) and Top agents' with one
+ *  likely intent (AddressTopAgents). */
+const DashboardBody = memo(function DashboardBody({ o, web, range, agentEver, demoOnly }: {
   o: Overview; web: WebAnalytics; range: DateRange; agentEver: boolean; demoOnly: boolean
 }) {
   const { counts, storage } = o
@@ -140,10 +170,10 @@ function DashboardBody({ o, web, range, agentEver, demoOnly }: {
       <Totals o={o} web={web} demoOnly={demoOnly} />
       <div className="mt-8 flex flex-col gap-5">
         <PageHeader as="h2" title={WORDS.deepDive} />
-        <TopAgents agents={web.agents} range={range} />
+        <AddressTopAgents agents={web.agents} />
         <TrendsChart trends={web.trends} timeZone={web.time_zone} />
         <PathsTable paths={web.paths} shown={web.shown} range={range} />
-        <DashboardFunnel range={range} />
+        <DashboardFunnel />
         <WebStatsTable title={WORDS.web.titles.sources} icon={TABLE_ICONS.sources} help={WORDS.about.sources} table={web.tables.sources} shown={web.shown} place={web.place} range={range} initial="channel" />
         <WebStatsTable title={WORDS.web.titles.devices} icon={TABLE_ICONS.devices} help={WORDS.about.devices} table={web.tables.devices} shown={web.shown} place={web.place} range={range} initial="device_type" />
         <WebStatsTable title={WORDS.web.titles.geography} icon={TABLE_ICONS.geography} help={WORDS.about.geography} table={web.tables.geography} shown={web.shown} place={web.place} range={range} initial="country" />
@@ -155,7 +185,7 @@ function DashboardBody({ o, web, range, agentEver, demoOnly }: {
       </div>
     </>
   )
-}
+})
 
 /** The counts under Key metrics, most important first, four to a row and every card the same size (one grid whose rows
  *  are equally tall): sessions, visitors, page views, active time spent and pages per session, each in total (a card

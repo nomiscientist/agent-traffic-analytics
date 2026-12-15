@@ -18,6 +18,12 @@ moments stay there: an agent that acted before the session began is no evidence 
 lookup the page's exit record lists from before it (hookHits, each with its time). A page view whose page record is
 in this session opened here and brings nothing, whatever page view id another session used.
 
+batches(con, session_id, raw) -> the judge's reading (evidence.py), raw a list: every record of every stream, each
+decoded once, with the texts of its field names and values one string each (of all the session's records), the same
+records equal in the same order; of the replay, only the events the environment reads (rrweb_events.is_viewport_size).
+Each raw input record comes with its page view (pg) and is added to raw too, in time order, for the behaviour layer:
+the environment and the behaviour layer read the one record, and neither changes it.
+
 collect_requests(con, session_id) -> the network facts of the visit's upload requests (netfacts.request_facts),
 oldest first, in from_cake's collect_requests shape: {"headers": [[name, value], ...]}, with "ip_class" when the
 address was looked up (no key: unknown). The server half of each page is in the srv table (batches.token_id), and in
@@ -55,6 +61,7 @@ import json
 from agentcake import addresses, log_formats, streams
 from agentcake.datafiles import sizes
 from agentcake.detect.env_rules import load_rules
+from agentcake.detect.rrweb_events import is_viewport_size
 from agentcake.detect.shapes import is_measure
 from agentcake.upload import FORMAT_VERSION, RECORD_FIELDS
 
@@ -63,7 +70,8 @@ SIGNALS_STREAM = "env"  # the stream cake.js's signal records ("x") are kept in
 PAGE_RECORD = "page"  # protocol: the signal record cake.js makes when a page view opens (docs/collect-format.md)
 SESSION_RECORD = "session"  # protocol: the one it makes when it begins a new tab session on an open page
 LOOKUPS_RECORD, LOOKUPS = "globals", "hookHits"  # protocol: the exit record and its list of watched DOM lookups
-RAW_KEY = FIELD_OF_STREAM["raw"]  # the upload field of the raw input records ("r")
+RAW_KEY, RRWEB_KEY = FIELD_OF_STREAM["raw"], FIELD_OF_STREAM["rrweb"]  # the upload fields of raw input and rrweb
+PAGE_FIELD = "pg"  # the page view a raw input record the judge reads was stored under (evidence.py)
 LOG_SOURCE = "log"  # log_match.SOURCE: the requests rows `agentcake logs import` adds
 # protocol: the signal records (docs/collect-format.md) cake.js makes once when a page opens to describe its browser,
 # and the agent marks' watch (its start and exit records, never a mark): what a continued page view brings
@@ -166,15 +174,24 @@ def _held_earlier_in_tab(con, session_id, views):
     return held
 
 
-def batches(con, session_id):
+def batches(con, session_id, raw=None):
     heads = {}
     for pv, t, url in con.execute("SELECT pv, t, url FROM batches WHERE session_id=? ORDER BY pv, seq", (session_id,)):
         heads.setdefault(pv, (t, url))
-    views = {}
+    views, texts = {}, {}
     for _, stream, text, page in streams.read_events(con, session_id, with_page=True):
         view = views.setdefault(page, {key: [] for key in FIELD_OF_STREAM.values()})
-        record = json.loads(text)
-        view[FIELD_OF_STREAM[stream]].append(raw_record(record) if FIELD_OF_STREAM[stream] == RAW_KEY else record)
+        key, record = FIELD_OF_STREAM[stream], json.loads(text)
+        if raw is None:
+            view[key].append(raw_record(record) if key == RAW_KEY else record)
+        elif key == RAW_KEY:  # the judge's: the one record the environment and the behaviour layer read
+            record = _shared(record, texts)
+            record[PAGE_FIELD] = page if page is None else texts.setdefault(page, page)
+            record = raw_record(record)
+            view[key].append(record)
+            raw.append(record)
+        elif key != RRWEB_KEY or is_viewport_size(record):
+            view[key].append(_shared(record, texts))
     if not views:
         return []
     _earlier_signals(con, session_id, views)
@@ -184,6 +201,14 @@ def batches(con, session_id):
         made, page_url = heads.get(pv, (None, url))
         out.append({"v": FORMAT_VERSION, "s": session_id, "pv": pv, "seq": 0, "t": made, "u": page_url, **records})
     return out
+
+
+def _shared(record, texts):
+    """The record with each field name and text value the string of that text in texts (see the module docstring)."""
+    if not isinstance(record, dict):
+        return record
+    share = texts.setdefault
+    return {share(name, name): share(value, value) if type(value) is str else value for name, value in record.items()}
 
 
 def raw_record(record):

@@ -166,45 +166,86 @@ CREATE INDEX IF NOT EXISTS session_web_visitor ON session_web(visitor, active_fr
 -- browser never showed), NULL while none of those that count is judged. created_ms: when it was made. intent: its
 -- likely intent's key (intent.py; NULL until it is computed), intent_detail its reasons as JSON, intent_basis the
 -- rules' version and shop settings it was computed under (visit_intent.py; NULL: stale, computed again), intent_rev
--- its revision (below).
+-- its revision (below). active_ms and total_ms: its active time and time as the dashboard counts them (web_time.
+-- session_active over its tabs; both NULL: none), time_basis what they were worked out under (visit_time.py: a
+-- fingerprint of AgentCake's files and the codecs this Python reads; NULL: stale, worked out again), time_rev their
+-- revision (below).
 CREATE TABLE IF NOT EXISTS visits(id TEXT PRIMARY KEY, joined_by TEXT NOT NULL, visitor TEXT, start_ms INT,
     end_ms INT, active_from REAL, active_last REAL, verdict_class TEXT, created_ms INT NOT NULL, intent TEXT,
-    intent_detail TEXT, intent_basis TEXT, intent_rev INT DEFAULT 0) WITHOUT ROWID;
+    intent_detail TEXT, intent_basis TEXT, intent_rev INT DEFAULT 0, active_ms REAL, total_ms REAL,
+    time_basis TEXT, time_rev INT DEFAULT 0) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS visits_start ON visits(start_ms);
 CREATE INDEX IF NOT EXISTS visits_end ON visits(end_ms);
 CREATE INDEX IF NOT EXISTS visits_visitor ON visits(visitor, joined_by, active_from);
 CREATE INDEX IF NOT EXISTS visits_intent ON visits(intent_basis, start_ms, id);  -- the stale ones, newest first
+CREATE INDEX IF NOT EXISTS visits_time ON visits(time_basis, start_ms, id);  -- the stale times, newest first
 
--- A visit's likely intent is computed outside any write (visit_intent.py). Whoever writes, these triggers make it
--- stale on every write it rests on: an upload (its batch, and the events it adds to an open window, as `agentcake
--- migrate` adds them too), a tab session judged again, found to be another site's, given its address or its replay
--- freed, a tab session joining, leaving or deleted, a new merged verdict. Each also gives the visit a new revision
--- (intent_rev: intent_revision's one value, which only goes up), and so does a new visits row: an intent is kept only
--- on the revision it was read at, so neither a change meanwhile nor a visit deleted and made again under its id is
--- overwritten. A tab session that leaves its visit (for another or none) or is deleted takes the visit's reasons with
--- it, in a backup too (the triggers are in the file): they can name its pages.
--- intent_changed holds no rows: a trigger marks a visit by inserting its id there.
+-- A visit's likely intent is computed outside any write (visit_intent.py), and so is its active time (visit_time.py).
+-- Whoever writes, these triggers make each stale on every write it rests on, and on no other. Both rest on an upload
+-- (its batch, and the events it adds to an open window, as `agentcake migrate` adds them too), a tab session joining,
+-- leaving or deleted, a tab's first or last record time or hidden time rewritten (web_props.fill rewrites them with no
+-- upload, an upload with its batch), and a write of what makes a tab session count (visits.tab_counts: its class,
+-- found to be another site's, its self-check mark) or of its replay freed. The intent alone rests on the rest of a
+-- tab session's verdict and on its address, and on a new merged verdict. A judgement that writes the same verdict
+-- again (after an upgrade that changed the judge, every session is judged again, and nearly every verdict stays as it
+-- was) writes a new judged_ms and model_version and nothing either rests on: neither goes stale, and neither is worked
+-- out twice. Each stale one gets a new revision (intent_rev, time_rev: intent_revision's one value, which only goes
+-- up), and so does each of a new visits row: one is kept only on the revision it was read at, so neither a change
+-- meanwhile nor a visit deleted and made again under its id is overwritten. The time rests on its tabs' records too,
+-- which the night's recompression and compaction move without a revision, the same records: a time is kept only when
+-- every record was read. A tab session that leaves its visit (for another or none) or is deleted takes the visit's
+-- reasons with it, in a backup too (the triggers are in the file): they can name its pages.
+-- intent_changed and intent_only_changed hold no rows: a trigger marks a visit by inserting its id in one: the first
+-- makes both stale, in one write of the visits row, the second the intent alone. A database an older AgentCake set up
+-- gets the triggers that changed anew (DROP, then CREATE: CREATE ... IF NOT EXISTS leaves one there as it was).
 CREATE TABLE IF NOT EXISTS intent_revision(value INT NOT NULL);
 INSERT INTO intent_revision(value) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM intent_revision);
 CREATE VIEW IF NOT EXISTS intent_changed(visit_id) AS SELECT NULL WHERE 0;
+CREATE VIEW IF NOT EXISTS intent_only_changed(visit_id) AS SELECT NULL WHERE 0;
+DROP TRIGGER IF EXISTS intent_mark;
 CREATE TRIGGER IF NOT EXISTS intent_mark INSTEAD OF INSERT ON intent_changed WHEN NEW.visit_id IS NOT NULL BEGIN
+    UPDATE intent_revision SET value = value + 1;
+    UPDATE visits SET intent_basis = NULL, intent_rev = (SELECT value FROM intent_revision), time_basis = NULL,
+        time_rev = (SELECT value FROM intent_revision) WHERE id = NEW.visit_id;
+    END;
+CREATE TRIGGER IF NOT EXISTS intent_only_mark INSTEAD OF INSERT ON intent_only_changed WHEN NEW.visit_id IS NOT NULL
+    BEGIN
     UPDATE intent_revision SET value = value + 1;
     UPDATE visits SET intent_basis = NULL, intent_rev = (SELECT value FROM intent_revision) WHERE id = NEW.visit_id;
     END;
+DROP TRIGGER IF EXISTS time_visit_changed;  -- 0.6.7's candidates: a new intent revision made the time stale
 CREATE TRIGGER IF NOT EXISTS intent_visit_made AFTER INSERT ON visits BEGIN
     INSERT INTO intent_changed VALUES (NEW.id); END;
+DROP TRIGGER IF EXISTS intent_visit_merged;
 CREATE TRIGGER IF NOT EXISTS intent_visit_merged AFTER UPDATE OF verdict_class ON visits
-    WHEN OLD.verdict_class IS NOT NEW.verdict_class BEGIN INSERT INTO intent_changed VALUES (NEW.id); END;
+    WHEN OLD.verdict_class IS NOT NEW.verdict_class BEGIN INSERT INTO intent_only_changed VALUES (NEW.id); END;
 CREATE TRIGGER IF NOT EXISTS intent_upload AFTER INSERT ON batches BEGIN
     INSERT INTO intent_changed SELECT visit_id FROM session_web WHERE session_id = NEW.session_id; END;
 CREATE TRIGGER IF NOT EXISTS intent_events AFTER INSERT ON open_chunks BEGIN
     INSERT INTO intent_changed SELECT visit_id FROM session_web WHERE session_id = NEW.session_id; END;
 CREATE TRIGGER IF NOT EXISTS intent_more_events AFTER UPDATE OF n_events ON open_chunks BEGIN
     INSERT INTO intent_changed SELECT visit_id FROM session_web WHERE session_id = NEW.session_id; END;
-CREATE TRIGGER IF NOT EXISTS intent_tab_changed AFTER UPDATE OF judged_ms, verdict_class, origin, url, replay_freed_ms
-    ON sessions WHEN OLD.judged_ms IS NOT NEW.judged_ms OR OLD.verdict_class IS NOT NEW.verdict_class
-    OR OLD.origin IS NOT NEW.origin OR OLD.url IS NOT NEW.url OR OLD.replay_freed_ms IS NOT NEW.replay_freed_ms BEGIN
+-- What makes a tab session count (visits.tab_counts) or its records go (space.py): both. A class is what the tab's
+-- counting reads of its verdict, whichever two classes it changes between (no mapping to keep in step here).
+DROP TRIGGER IF EXISTS intent_tab_changed;
+CREATE TRIGGER IF NOT EXISTS intent_tab_changed AFTER UPDATE OF verdict_class, origin, is_test, replay_freed_ms
+    ON sessions WHEN OLD.verdict_class IS NOT NEW.verdict_class OR OLD.origin IS NOT NEW.origin
+    OR OLD.is_test IS NOT NEW.is_test OR OLD.replay_freed_ms IS NOT NEW.replay_freed_ms BEGIN
     INSERT INTO intent_changed SELECT visit_id FROM session_web WHERE session_id = NEW.id; END;
+-- The rest of what judging.py writes of a verdict, every column but judged_ms and model_version (test_visit_intent_
+-- changes.py holds it to the columns a judgement writes), and the address a tab session's first upload gives: the
+-- intent alone, unless the write is one of the above as well, which marks both already.
+CREATE TRIGGER IF NOT EXISTS intent_tab_judged AFTER UPDATE OF agent_row, agent_name, confidence, reasons, layers,
+    verdict_detail, verdict, human_pct, agent_pct, unsure_pct, source, group_id, segs, first_action_ms, last_action_ms,
+    url ON sessions WHEN (OLD.agent_row IS NOT NEW.agent_row OR OLD.agent_name IS NOT NEW.agent_name
+    OR OLD.confidence IS NOT NEW.confidence OR OLD.reasons IS NOT NEW.reasons OR OLD.layers IS NOT NEW.layers
+    OR OLD.verdict_detail IS NOT NEW.verdict_detail OR OLD.verdict IS NOT NEW.verdict
+    OR OLD.human_pct IS NOT NEW.human_pct OR OLD.agent_pct IS NOT NEW.agent_pct OR OLD.unsure_pct IS NOT NEW.unsure_pct
+    OR OLD.source IS NOT NEW.source OR OLD.group_id IS NOT NEW.group_id OR OLD.segs IS NOT NEW.segs
+    OR OLD.first_action_ms IS NOT NEW.first_action_ms OR OLD.last_action_ms IS NOT NEW.last_action_ms
+    OR OLD.url IS NOT NEW.url) AND OLD.verdict_class IS NEW.verdict_class AND OLD.origin IS NEW.origin
+    AND OLD.is_test IS NEW.is_test AND OLD.replay_freed_ms IS NEW.replay_freed_ms BEGIN
+    INSERT INTO intent_only_changed SELECT visit_id FROM session_web WHERE session_id = NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS intent_tab_joined AFTER INSERT ON session_web BEGIN
     INSERT INTO intent_changed VALUES (NEW.visit_id); END;
 CREATE TRIGGER IF NOT EXISTS intent_tab_moved AFTER UPDATE OF visit_id ON session_web
@@ -214,6 +255,9 @@ CREATE TRIGGER IF NOT EXISTS intent_tab_moved AFTER UPDATE OF visit_id ON sessio
 CREATE TRIGGER IF NOT EXISTS intent_tab_deleted AFTER DELETE ON session_web BEGIN
     UPDATE visits SET intent = NULL, intent_detail = NULL WHERE id = OLD.visit_id;
     INSERT INTO intent_changed VALUES (OLD.visit_id); END;
+CREATE TRIGGER IF NOT EXISTS intent_tab_timed AFTER UPDATE OF first_t, last_t, hidden_ms, hidden_since ON session_web
+    WHEN OLD.first_t IS NOT NEW.first_t OR OLD.last_t IS NOT NEW.last_t OR OLD.hidden_ms IS NOT NEW.hidden_ms
+    OR OLD.hidden_since IS NOT NEW.hidden_since BEGIN INSERT INTO intent_changed VALUES (NEW.visit_id); END;
 -- A session's page views by path, as PostHog counts $pageview (web_time.py): each page load and each new path
 -- within it; a session's page views are the sum of its rows.
 CREATE TABLE IF NOT EXISTS web_paths(session_id TEXT NOT NULL, path TEXT NOT NULL, views INT NOT NULL,

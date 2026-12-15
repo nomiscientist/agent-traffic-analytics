@@ -1,19 +1,19 @@
 # web/ · cake's local pages (shadcn/ui + Frosting theme)
 
-Rules: [`../DESIGN.md`](../DESIGN.md). Users never need Node: a release runs `npm ci && npm run build` and ships `dist/`
-(static files); cake (Python) serves them and a JSON API under `/api`. Build with Node 24.22.1, the release's
-(`.nvmrc`, so `nvm use` picks it; `package.json` asks for 22.22.0 or newer, as react-router does).
+Rules: [`../DESIGN.md`](../DESIGN.md). Users never need Node: a release runs `npm ci --ignore-scripts && npm run build`
+and ships `dist/` (static files); cake (Python) serves them and a JSON API under `/api`. Build with Node 24.22.1, the
+release's (`.nvmrc`, so `nvm use` picks it; `package.json` asks for 22.22.0 or newer, as react-router does).
 
-    npm ci                 # exact versions from package-lock.json
-    npm run dev            # http://127.0.0.1:5179/ (answers /api from the fixtures)
-    npm run build          # type-check + dist/ (the app) + check:dist
-    npm run check:ui       # UI rules + DESIGN.md token table + check:schemas
-    npm test               # node --test on scripts/*.test.mjs and tests/*.test.mjs: the schema checker, the fixture /api, check:dist,
-                           # and the pages in Chromium (tests/: home, dashboard, the session list, the session and replay pages,
-                           # the registration card, light under a dark system)
-    npm run visual         # pixel diff of the component overview + 11 pages against visual/baseline/
-    npm run visual:update  # accept the current look as the baseline (commit it with the change)
-    npm run shots -- <dir> # 1280px and 485px screenshots of every page, fails on horizontal scroll
+    npm ci --ignore-scripts # exact versions from package-lock.json
+    npm run dev             # http://127.0.0.1:5179/ (answers /api from the fixtures)
+    npm run build           # type-check + dist/ (the app) + check:dist
+    npm run check:ui        # UI rules + DESIGN.md token table + check:schemas
+    npm test                # node --test on scripts/*.test.mjs and tests/*.test.mjs: the schema checker, the fixture /api, check:dist,
+                            # and the pages in Chromium (tests/: home, dashboard, the session list, the session and replay pages,
+                            # the registration card, light under a dark system)
+    npm run visual          # pixel diff of the component overview + 11 pages against visual/baseline/
+    npm run visual:update   # accept the current look as the baseline (commit it with the change)
+    npm run shots -- <dir>  # 1280px and 485px screenshots of every page, fails on horizontal scroll
     node scripts/replay-fixtures.mjs  # re-records the sample replays in the test site's shop (tests/site; a scratch AgentCake, ~3 min)
     node scripts/favicon.mjs          # redraws public/favicon.ico (Crumb's head) from the built pages; after npm run build
 

@@ -75,28 +75,44 @@ class PortTakenFirst(unittest.TestCase):
 
 
 class WhereItsThreadsWere(unittest.TestCase):
-    """CakeServer.threads(): the stacks of serve's threads, which faulthandler writes every THREADS_EVERY_S."""
+    """CakeServer.threads(): the stacks of serve's threads, which its watch takes every THREADS_EVERY_S, with how
+    long after serve started and how long before this they were taken."""
 
     def test_they_are_written_while_serve_runs(self):
+        """Waiting WRITE_WAIT_S at most: a stalled file system holds up their writing a while."""
         server = cake_server.CakeServer(trust_lb=True)
         self.addCleanup(server.remove)
-        deadline = time.monotonic() + 3 * cake_server.THREADS_EVERY_S
-        while "serve_forever" not in server.threads() and time.monotonic() < deadline:
+        deadline = time.monotonic() + cake_server.WRITE_WAIT_S
+        while "serve_forever" not in server.threads() and time.monotonic() < deadline and server.process.poll() is None:
             time.sleep(cake_server.POLL_S)
-        self.assertRegex(server.threads(), r"^after \d+ s,\n")
+        self.assertRegex(server.threads(), r"^\d+ s after serve started, taken \d+\.\d s before this,\n")
         self.assertIn("serve_forever", server.threads())
 
     def test_a_serve_that_never_answers_names_where_its_threads_were(self):
+        """Once its watch has written them, WRITE_WAIT_S at most: a stalled file system holds up their writing a
+        while, and the error names those written when it is made."""
         folder = tempfile.mkdtemp(prefix="agentcake-stuck-")
         self.addCleanup(shutil.rmtree, folder, True)
         stuck = os.path.join(folder, "stuck.py")
-        with open(stuck, "w", encoding="utf-8") as f:
-            f.write("import time\ntime.sleep(60)\n")  # in place of __main__.py: it never listens
+        with open(stuck, "w", encoding="utf-8") as f:  # in place of __main__.py: it never listens, and it lives past
+            # the test's waits, a stalled file system's too (WRITE_WAIT_S), then ends by itself if nothing stopped it
+            f.write(f"import time\ntime.sleep({cake_server.WRITE_WAIT_S + 60})\n")
+        threads = cake_server.CakeServer.threads
+
+        def written(server):
+            deadline = time.monotonic() + cake_server.WRITE_WAIT_S
+            while "stuck.py" not in threads(server) and time.monotonic() < deadline and server.process.poll() is None:
+                time.sleep(cake_server.POLL_S)
+            return threads(server)
+
         with mock.patch.object(cake_server, "MAIN", stuck), mock.patch.object(cake_server, "START_WAIT_S", 3), \
+                mock.patch.object(cake_server.CakeServer, "threads", written), \
                 self.assertRaises(RuntimeError) as stopped:
             cake_server.CakeServer(trust_lb=True)
         self.assertIn("did not answer within 3 s (the last try: ", str(stopped.exception))
-        self.assertRegex(str(stopped.exception), r"Where its threads were: after \d+ s,\n(?s:.*)stuck\.py")
+        self.assertRegex(str(stopped.exception),
+                         r"Where its threads were: \d+ s after serve started, taken \d+\.\d s before this,\n(?s:.*)"
+                         r"stuck\.py")
 
 
 class WhatEndedIt(unittest.TestCase):

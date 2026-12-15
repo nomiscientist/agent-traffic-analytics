@@ -1,10 +1,13 @@
 """.github/workflows/image.yml: when the maintainer publishes a release, it builds the published release folder's own
-Dockerfile, with the released wheel checked against SHA256SUMS, for linux/amd64 and linux/arm64; runs both images
-before anything is pushed; pushes them to ghcr.io by digest, checks that they hold the tested layers, has GitHub sign
-the build's provenance, and only then tags them: the version, and latest for the newest release only. A version's
-image is published once, and runs go one at a time. GITHUB_TOKEN with the least each job needs (only the job that
-signs, which runs no third-party action, gets the identity token), every action pinned by commit, and the images that
-run the build by digest. docker-compose.yml pulls that image at this version.
+Dockerfile, with the released wheel checked against SHA256SUMS, for linux/amd64 and linux/arm64, from the base image
+the Dockerfile names by digest and stamped with the release's own time, so that the image is the same bit for bit
+whenever and wherever it is built (test_image_workflow_repro.py); runs both images before anything is pushed; builds
+both again from nothing, which must hold the tested layers; pushes them to ghcr.io by digest, checks that the pushed
+image is that one and holds the tested layers, has GitHub sign the build's provenance, and only then tags them: the
+version, and latest for the newest release only. A version's image is published once, and runs go one at a time.
+GITHUB_TOKEN with the least each job needs (only the job that signs, which runs no third-party action, gets the
+identity token), every action pinned by commit, and the images that run the build by digest. docker-compose.yml pulls
+that image at this version.
 
     python3 -I -m unittest discover -s tests -v      (from the repository root)
 
@@ -36,7 +39,11 @@ BUILD = "docker/build-push-action"
 ATTEST = "actions/attest"
 # The images that run code in the build, besides the base image the Dockerfile names: they are pinned by digest.
 PINNED_IMAGES = ("tonistiigi/binfmt", "moby/buildkit")
-OCI_KEYS = ("source", "version", "revision", "licenses", "description")
+# The images' labels: the repository's address and the release's version, commit and licence (its tag, its commit, its
+# wheel), so that each platform's image can be built again from the release folder bit for bit (SERVER.md); the index
+# carries them and the repository's description, from GitHub's settings, which GitHub's package page reads from it.
+LABEL_KEYS = ("source", "version", "revision", "licenses")
+EPOCH = "SOURCE_DATE_EPOCH: ${{ steps.release.outputs.epoch }}"
 
 
 def without_comments(text):
@@ -163,7 +170,10 @@ class Workflow(unittest.TestCase):
         download = re.search(r"gh release download .+", self.code).group(0)
         for pattern in ('--pattern "*.tar.gz"', "--pattern SHA256SUMS"):
             self.assertIn(pattern, download)
-        self.assertNotIn("actions/checkout", self.code)
+        # One checkout, of the tools that download the image's source (test_image_workflow_source.py), into a folder
+        # of its own that no build of the image reads.
+        self.assertEqual(self.code.count("uses: actions/checkout@"), 1)
+        self.assertIn("          path: repository\n", self.code)
         self.assertNotIn("git clone", self.code)
         checks = [match.start() for match in re.finditer(r"SHA256SUMS \| .*sha256sum -c", self.code)]
         self.assertEqual(len(checks), 2, "the folder, then the wheel unpacked from it")
@@ -175,12 +185,6 @@ class Workflow(unittest.TestCase):
     def test_the_folders_compose_file_must_name_this_image_at_this_version(self):
         self.assertIn('config --images | grep -Fx "$IMAGE:$version"', self.code)
         self.assertLess(self.position("config --images"), self.position("docker buildx build"))
-
-    def test_every_build_uses_the_one_base_image_looked_up_once(self):
-        self.assertEqual(self.code.count('imagetools inspect "$base"'), 1)
-        self.assertIn('--build-arg PYTHON_IMAGE="$PYTHON_IMAGE"', self.code)
-        self.assertEqual(inputs(step_with(self.text, BUILD))["build-args"],
-                         "PYTHON_IMAGE=${{ steps.base.outputs.python_image }}")
 
     # ------------------------------------------------------------------------------------------- tested, then pushed
     def test_a_versions_image_is_published_once(self):
@@ -202,7 +206,7 @@ class Workflow(unittest.TestCase):
         for check in ('= "agentcake $VERSION"', "sha256sum --quiet --strict -c", "{{.State.Health.Status}}",
                       '[ "$health" != healthy ]'):
             self.assertIn(check, self.code)
-        self.assertLess(self.position("--load"), test)
+        self.assertLess(self.position("--output type=docker,rewrite-timestamp=true"), test)
 
     def test_the_wheel_check_reads_every_file_but_record(self):
         """pip writes RECORD again when it installs; every other file of the wheel is in the image as it is."""
@@ -212,16 +216,17 @@ class Workflow(unittest.TestCase):
     def test_it_pushes_both_platforms_to_ghcr_by_digest_without_a_tag(self):
         build = inputs(step_with(self.text, BUILD))
         self.assertEqual(build["platforms"], ",".join(PLATFORMS))
-        self.assertEqual(build["outputs"],
-                         "type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true")
+        self.assertEqual(build["outputs"], "type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,"
+                                           "push=true,rewrite-timestamp=true")
         self.assertNotIn("tags", build)
         self.assertNotIn("push", build)
         self.assertEqual(inputs(step_with(self.text, "docker/login-action"))["registry"], REGISTRY)
         self.assertEqual(self.image, f"{REGISTRY}/{repository().split('/')[0]}/{project()['name']}")
 
     def test_the_pushed_images_hold_the_tested_layers(self):
-        """The second build comes from the cache: if it missed, the pushed layers are not the ones that ran."""
-        check = self.steps["Check that the pushed images hold the tested images' layers"]
+        """The images that ran came from a build of their own: the pushed image's layers (their DiffIDs) must be
+        theirs, as the registry serves them (test_image_workflow_repro.py checks the build from nothing too)."""
+        check = self.steps["Check that the pushed image is the one built from nothing and holds the tested layers"]
         self.assertIn("DIGEST: ${{ steps.push.outputs.digest }}", check)
         self.assertIn('(index .Image \\"linux/$arch\\").RootFS.DiffIDs', check)
         self.assertIn('docker image inspect "agentcake-candidate:$arch" --format \'{{json .RootFS.Layers}}\'', check)
@@ -242,12 +247,17 @@ class Workflow(unittest.TestCase):
 
     def test_the_image_and_its_index_carry_the_oci_labels(self):
         """org.opencontainers.image.source links the package to the repository; GitHub's package page reads a
-        multi-platform image's description from its index."""
+        multi-platform image's description from its index. The images' labels come from the release alone; the
+        description, which GitHub's settings hold, is only on the index."""
         names = self.steps["Name the labels and the index's annotations"]
-        for key in OCI_KEYS:
-            self.assertIn(f'"org.opencontainers.image.{key}=', names)
-        self.assertIn('"org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"', names)
-        self.assertIn("printf 'index:%s\\n'", names)
+        labels = re.search(r"(?s)labels=\((.*?)\)\n", names).group(1)
+        self.assertEqual(re.findall(r'"org\.opencontainers\.image\.(\w+)=', labels), list(LABEL_KEYS))
+        self.assertIn('"org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"', labels)
+        self.assertIn('"org.opencontainers.image.revision=$GITHUB_SHA"', labels)
+        self.assertIn('"org.opencontainers.image.licenses=$LICENSES"', labels)
+        self.assertIn('"org.opencontainers.image.description=$description"', names)
+        annotations = "printf 'index:%s\\n' \"${labels[@]}\" \"org.opencontainers.image.description=$description\""
+        self.assertIn(annotations, names)
         build = inputs(step_with(self.text, BUILD))
         self.assertEqual(build["labels"], "${{ steps.labels.outputs.labels }}")
         self.assertEqual(build["annotations"], "${{ steps.labels.outputs.annotations }}")

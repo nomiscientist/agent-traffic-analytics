@@ -7,9 +7,10 @@ server-half secret ($CAKE_HOME/srv_secret, the one a site's middleware signs pag
 Cake-Edge-Signature signs the request's time and body with it (edge_signature.py says how).
 No signature, another secret, a body changed after signing, a time outside the page tokens' window (the settings
 token_max_age_ms and token_max_future_ms), or no secret here: 403, before the body is read. A signed body that is no
-envelope: 400. Otherwise log_match.record() matches and keeps the records, log_report.update() adds them to the
-import's report, and the answer is their counts as JSON; then the sessions they were kept for are judged again
-(judging.on_log_lines), so that a final verdict takes its log lines in.
+envelope: 400. Otherwise log_match.record_lines() matches and keeps the records, log_report.update() adds them to
+the import's report, and the answer is their counts as JSON; then the sessions they were kept for, and those whose kept
+line took a better copy's result (log_match.py), are judged again (judging.on_log_lines), so that a final verdict takes
+its log lines in.
 
 Both listeners answer it (routes.py). The web server that writes the log is usually the load balancer in front of
 AgentCake (SERVER.md), the one host the firewall lets reach the public port, and the load balancer's path rules never
@@ -44,10 +45,11 @@ def receive(request):
         con = store.db()
         try:
             before = con.execute("SELECT COALESCE(MAX(rowid), 0) FROM requests").fetchone()[0]
-            counts = log_match.record(con, envelope, now_ms, c)
+            counts, changed = log_match.record_lines(con, envelope, now_ms, c)
             log_report.update(con, envelope, counts, now_ms)
-            matched = [session for (session,) in con.execute(  # the rows record() added: one per matched line
+            matched = [session for (session,) in con.execute(  # the rows record_lines() added: one per matched line
                 "SELECT DISTINCT session_id FROM requests WHERE rowid > ?", (before,))]
+            matched += sorted(changed.difference(matched))  # a kept line that took a better copy's result
             con.commit()
         finally:
             con.close()

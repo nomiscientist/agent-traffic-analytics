@@ -143,9 +143,11 @@ SENT_AFTER = 1 << 20  # what its client still sends of a refused body once it ha
 LINGER_S = 0.2  # linger_s for the tests that wait for it to pass
 # A socket's timeout may end a little before its time: on Windows a wait lasts whole ticks of the system clock, up to
 # one tick less than asked (Microsoft's documentation of Sleep), and a tick is 1/64 s by default, at most. A silent
-# client's linger, which a timeout ends, took 0.1986 s of 0.2 on Windows ARM64. The tests that time a linger accept it
-# that much early. (CPython's own socket tests accept a timeout up to a second early: Lib/test/test_timeout.py.)
-EARLY_S = 1 / 64
+# client's linger, which a timeout ends, took 0.1986 s of 0.2 on Windows ARM64; once a sending client's, which a
+# timeout ended when the client stalled, took 0.1840 s there, 15.97 ms early, a little more than a tick. The tests that
+# time a linger accept two ticks early. (CPython's own socket tests accept a timeout up to a second early:
+# Lib/test/test_timeout.py.)
+EARLY_S = 2 / 64
 
 
 class BodyLeftUnread(unittest.TestCase):

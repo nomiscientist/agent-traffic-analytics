@@ -24,8 +24,8 @@ human tab is on thin evidence, so a change that weakens a tab's own agent eviden
 evidence) never makes its visit an Agent visit. A human-looking run in an agent tab is the agent's, as the tab's class
 says (hard automation, a product driving its own cloud browser): it counts for nothing here.
 
-The class is one that sessions.verdict_class holds, so a visit reads as a tab session does (api/visits.py's
-cake_verdict, cake_turns and cake_evidence of the class, with no cake 0.3.4 verdict), and a visit of one tab gets that
+The class is one that sessions.verdict_class holds, so a visit reads as a tab session does (api/verdict_sql.py, and
+api/visits.py's cake_turns and cake_evidence, of the class with no cake 0.3.4 verdict), and a visit of one tab gets that
 tab's class: it reads exactly as the tab session did before visits.
 
     tab_class(verdict_class, old_verdict) -> class or None   a tab session's class: cake 0.3.4's verdict when it has

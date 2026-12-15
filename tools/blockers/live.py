@@ -63,6 +63,21 @@ def extension(conf, folder):
     return folder, asset["name"], hashlib.sha256(body).hexdigest()
 
 
+def healthy(url, wait_s):
+    """Whether url answers with a success within wait_s seconds, asked every POLL_S until then."""
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        try:
+            urllib.request.urlopen(url, timeout=wait_s).close()
+            return True
+        except urllib.error.HTTPError as error:  # an error answer: not yet, its body not read
+            error.close()
+        except OSError:
+            pass
+        time.sleep(POLL_S)
+    return False
+
+
 class Cake:
     """`agentcake serve` from this checkout in server mode, in its own CAKE_HOME on free ports."""
 
@@ -80,15 +95,9 @@ class Cake:
         self.process = subprocess.Popen([sys.executable, "-I", MAIN, "serve"], env=self.env,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.public = f"http://{LOOPBACK}:{self.public_port}"
-        deadline = time.monotonic() + start_wait_s
-        while time.monotonic() < deadline:
-            try:
-                urllib.request.urlopen(self.public + prefix + HEALTH, timeout=start_wait_s).close()
-                return
-            except OSError:
-                time.sleep(POLL_S)
-        self.stop()
-        raise OSError("AgentCake did not start")
+        if not healthy(self.public + prefix + HEALTH, start_wait_s):
+            self.stop()
+            raise OSError("AgentCake did not start")
 
     def stop(self):
         self.process.terminate()
@@ -130,7 +139,8 @@ def site_handler(cake, conf):
                 with urllib.request.urlopen(req) as r:
                     self.answer(r.status, r.read(), r.headers.get("Content-Type", "text/plain"))
             except urllib.error.HTTPError as e:
-                self.answer(e.code, e.read())
+                with e:
+                    self.answer(e.code, e.read())
 
         def do_GET(self):
             path = self.path.split("?")[0]

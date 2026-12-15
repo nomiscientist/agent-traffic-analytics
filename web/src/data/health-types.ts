@@ -25,6 +25,12 @@ export type Health = {
     disk: Disk
     replays_stopped: ReplaysStopped
   }
+  /** How many sessions serve set aside because judging them stopped it 2 or more times in a row
+   *  (agentcake/judge_stops.py) that still wait, as their data and judge stand or with new data until their wait has
+   *  passed, and how many of them at its memory limit: each is judged again on new data once its wait has passed,
+   *  after an upgrade that changes the judge, and, at the memory limit, when serve starts with a limit raised by 10%
+   *  or more. Doctor warns of each kind. */
+  judging: { set_aside: number; at_memory_limit: number }
   /** The update of the lists and, on a server, the city database: monthly or not (lists_auto_update), the last run
    *  (null before the first; at: ISO time), the failed runs in a row and whether that is enough to warn. */
   updates: {
@@ -40,12 +46,16 @@ export type Health = {
     database: { month?: string; months_old?: number; stale?: boolean; built_at?: string; folder?: string; errors?: string[] } | null
   }
   /** What serve holds of its own and the most it may hold (null both off Linux), the restarts its watch made
-   *  (liveness.py), oldest first, and the last time it freed memory, the step before a restart for memory
-   *  (memory_reclaim.py), null before the first since serve started. */
+   *  (liveness.py), oldest first, with how long the background work had run (work_s) and the memory limit (from
+   *  0.6.7; lost: a stop serve could not record itself, found at the next start), the last time it freed memory, the
+   *  step before a restart for memory (memory_reclaim.py), null before the first since serve started, and until
+   *  when the background work waits after restarts in a row (restart_loop.py), else null. */
   memory: {
     used_bytes: number | null
     limit_bytes: number | null
-    restarts: { at_ms: number; why: "memory" | "stalled"; used_bytes?: number; limit_bytes?: number; address?: string }[]
+    restarts: { at_ms: number; why: "memory" | "stalled" | "lost"; used_bytes?: number; limit_bytes?: number
+      address?: string; work_s?: number }[]
     reclaim: { at_ms: number; before_bytes: number; after_bytes: number; limit_bytes: number; took_ms: number } | null
+    hold: { until_ms: number; restarts: number } | null
   }
 }

@@ -181,6 +181,7 @@ class Place(unittest.TestCase):
     def net(self, pairs):
         return netfacts.net_facts(message(pairs), {"trust_lb": True})[0]
 
+    @geo_fixtures.server_only
     def test_the_place_comes_from_the_city_database(self):
         for address, place in geo_fixtures.PLACES.items():
             pairs = CHROME + [[LB["ip"], address]]
@@ -190,8 +191,11 @@ class Place(unittest.TestCase):
             self.assertNotIn(address, json.dumps([facts, net]))
 
     def test_a_place_a_client_writes_in_a_header_is_never_read(self):
+        """On a server the place is the database's; on Windows, which is no server and reads no database
+        (geoip.server_system), there is none: the client's is never taken in its stead."""
         net = self.net(CHROME + [[LB["ip"], "192.0.2.200"]] + CLIENT_PLACE)
-        self.assertEqual((net["country"], net["subdivision"], net["city"]), ("DE", None, "Berlin"))
+        found = ("DE", None, "Berlin") if geoip.server_system() else (None, None, None)
+        self.assertEqual((net.get("country"), net.get("subdivision"), net.get("city")), found)
         for facts in (facts_for(CHROME + [[LB["ip"], geo_fixtures.beside("198.51.100.255", 2)]] + CLIENT_PLACE),
                       self.net(CHROME + [[LB["ip"], geo_fixtures.beside("198.51.100.255", 2)]] + CLIENT_PLACE),
                       self.net(CHROME + CLIENT_PLACE)):
@@ -246,14 +250,17 @@ class Collected(unittest.TestCase):
         self.assertTrue(all("ip_class" not in facts for *_, facts in self.facts()), "local: no address")
 
     def test_on_the_public_listener_the_address_is_looked_up_hashed_and_dropped(self):
+        """On Windows, which is no server and reads no city database (geoip.server_system), the address is read,
+        matched against the ranges, hashed and dropped all the same, with no place."""
         address = address_of("agent")
         geo_fixtures.install(geoip.user_folder(), geo_fixtures.single(address, "US", "Texas", "San Antonio"))
         self.assertEqual(self.post(batch(), CHROME + [[LB["ip"], address]] + CLIENT_PLACE), 204)
         (_, _, facts), = self.facts()
-        self.assertEqual((facts["range_kind"], facts["country"], facts["city"]), ("agent", "US", "San Antonio"))
+        place = ("US", "Texas", "San Antonio") if geoip.server_system() else (None, None, None)
+        self.assertEqual((facts["range_kind"], facts.get("country"), facts.get("city")), ("agent", place[0], place[2]))
         self.assertEqual(len(facts["ip_hash"]), sizes()["ip_hash_hex"])
         net = json.loads(self.con.execute("SELECT net FROM sessions").fetchone()[0])
-        self.assertEqual((net["country"], net["subdivision"], net["city"]), ("US", "Texas", "San Antonio"))
+        self.assertEqual((net.get("country"), net.get("subdivision"), net.get("city")), place)
         for folder, _, files in os.walk(os.environ["CAKE_HOME"]):
             for name in files:
                 with open(os.path.join(folder, name), "rb") as f:

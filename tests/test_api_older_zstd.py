@@ -10,10 +10,13 @@ has each of them so, and the web page its active time, from each tab's stored ac
 tabs' stretches, and with one tab's that cannot, the smaller of what that tab could have shown. The funnel's first
 step counts a visit the Paths table counts at its path, though its history lacks it, and says how many it cannot
 follow.
-The judge does not judge it from the part it can read. A maintenance round finds its likely intent from its pages and
+The judge does not judge it from the part it can read: a judge that cannot read back what an upload stored says so in
+one line a session, with no traceback. A maintenance round finds its likely intent from its pages and
 actions as its page lists them, with no traceback. The other sessions show as before, and on a Python that reads
 zstd the session plays as before. On a Python built without lzma, a replay stored with lzma says it needs one with it.
 """
+import contextlib
+import io
 import os
 import sys
 import time
@@ -27,7 +30,7 @@ from test_api_tabs import FIRST, SECOND, SHOP, T0, THIRD, VISIT, TabsCase, click
 from test_api_tabs import replay_events  # noqa: E402
 from test_judging import CHROME, KEY, S  # noqa: E402
 from zstd_frames import without_zstd, writing_zstd  # noqa: E402
-from agentcake import codecs, judging, streams, visit_intent, web_time  # noqa: E402
+from agentcake import codecs, judge_waits, judging, streams, visit_intent, web_time, wording  # noqa: E402
 
 OLDER, NEWER = FIRST, SECOND  # a session stored with zstd, and one stored as AgentCake stores them now
 
@@ -132,10 +135,27 @@ class OlderZstdTabs(TabsCase):
 
     def setUp(self):
         super().setUp()
-        with writing_zstd():
-            self.two_tabs()
-            streams.seal(self.con, T0 + 600 * S, force=True)
-            self.con.commit()
+        with without_zstd(), self.assertRaises(codecs.CodecUnavailable) as raised:
+            next(codecs.iter_decompress("zstd", b"", 1))  # what reading a chunk stored with zstd raises
+        said = {wording.text("judge_cannot_read", session=tab, reason=str(raised.exception)) for tab in (FIRST, SECOND)}
+        log = io.StringIO()
+        try:
+            with writing_zstd(), contextlib.redirect_stderr(log), \
+                    mock.patch.object(judge_waits, "remember", wraps=judge_waits.remember) as failed:
+                self.two_tabs()
+                streams.seal(self.con, T0 + 600 * S, force=True)
+                self.con.commit()
+        finally:  # all else that came meanwhile (another thread's, what explains a failure) goes on to the run's log
+            lines = log.getvalue().splitlines()
+            sys.stderr.writelines(line + "\n" for line in lines if line not in said)
+        # each upload's judge reads back what was stored: a Python without compression.zstd cannot, and says so in one
+        # line a session, with no traceback; a judgement that fails for any other reason fails the test
+        lacking = codecs.ZSTD is None
+        self.assertEqual({(call.args[0], type(call.args[1]), getattr(call.args[1], "lacking", None))
+                          for call in failed.call_args_list},
+                         {(tab, codecs.CodecUnavailable, "zstd") for tab in (FIRST, SECOND)} if lacking else set())
+        self.assertEqual(said & set(lines), said if lacking else set(), log.getvalue())
+        self.assertNotIn("Traceback (most recent call last):", lines, log.getvalue())
         self.assertEqual(self.con.execute("SELECT DISTINCT codec FROM chunks").fetchall(), [("zstd",)])
 
     def test_its_page_has_each_tab_and_the_web_page_its_active_time(self):

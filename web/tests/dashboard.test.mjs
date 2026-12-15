@@ -7,8 +7,12 @@
 // (three verdicts, Agent's two kinds inside Agent, which visits are counted under it), no Disk section and no coverage
 // note but the disk budget's warnings, the top block before the first Agent session, and the dashboard while only the
 // demo shop's sessions are listed. The date ranges: Last 24 hours first, Last 7 days by default (an old link's Today
-// too), and what the Agent block compares each one with. After an upgrade from a version before 0.6.2, the note on
-// joining its tabs into sessions above everything, and none once they are. Usage: node --test tests/
+// too), what the Agent block compares each one with, and a pick asked for in the pick itself, only once, said by the
+// menu before the page is drawn for it, and the page under the header drawn for it once, with its data, but for the
+// cards that ask on their own (the funnel, Top agents with one likely intent), which ask for it at once. After an
+// upgrade from a version before 0.6.2, the note on joining its tabs into sessions above everything, and none once
+// they are.
+// Usage: node --test tests/
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { after, before, test } from "node:test"
@@ -587,6 +591,23 @@ test("with an intent picked, a new date range asks /api/web once for that intent
   } finally { await tab.close() }
 })
 
+test("with an intent picked, a new date range asks for that intent's agents in it at once, beside the page's own answers, not after them", async () => {
+  const tab = await open({ query: "?range=30d" })
+  try {
+    await pickIntent(tab.page, INTENTS.shopping)
+    await waitDrawn(tab.page, SHOPPING_ROWS)
+    let held
+    const week = (url) => url.pathname === "/api/web" && url.searchParams.get("range") === "7d" && !url.searchParams.has("intent")
+    await tab.page.route(week, (route) => { held = route })
+    const asked = tab.page.waitForRequest((r) => asksIntent("shopping", "7d")(new URL(r.url())), { timeout: WAIT_MS })
+    await tab.page.getByRole("combobox", { name: "Date range" }).click()
+    await tab.page.getByRole("option", { name: RANGES["7d"], exact: true }).click()
+    await asked
+    assert.ok(held, "asked while the page's own answer for Last 7 days is still on its way")
+    await held.continue()
+  } finally { await tab.close() }
+})
+
 test("Top agents keeps the metric picked when an intent is picked: Page views, counted on that intent's sessions", async () => {
   const tab = await open()
   try {
@@ -698,6 +719,110 @@ test("an old link to Today opens the default range, Last 7 days, and asks for it
     const asked = tab.requests.map((u) => new URL(u)).filter((u) => ["/api/overview", "/api/web"].includes(u.pathname))
     assert.ok(asked.length >= 2 && asked.every((u) => u.searchParams.get("range") === "7d"), asked.map(String).join(" "))
     assert.ok((await tab.page.locator('[aria-labelledby="spot-title"]').innerText()).includes(`vs. ${overview.agent_earlier} prior`))
+  } finally { await tab.close() }
+})
+
+/** The ranges the page's links carry (Spotlight's, the Paths and table rows'): the range the page is drawn for. */
+const LINK_RANGES = () => [...new Set([...document.querySelectorAll('a[href*="range="]')].map((a) => /[?&]range=([^&]+)/.exec(a.getAttribute("href"))[1]))]
+
+test("a date range picked is asked for in the pick itself, before the page is drawn for it, and only once: the page takes those requests", async () => {
+  const tab = await open({ query: "?range=30d" })
+  try {
+    // each request for the new range, with the ranges the page's links carry as it is sent
+    await tab.page.evaluate((linkRanges) => {
+      const ranges = new Function(`return (${linkRanges})()`)
+      window.sentWhile = []
+      const send = window.fetch
+      window.fetch = (input, init) => {
+        const u = new URL(String(input), location.href)
+        if (["/api/overview", "/api/web"].includes(u.pathname) && u.searchParams.get("range") === "7d") window.sentWhile.push({ path: u.pathname, links: ranges() })
+        return send(input, init)
+      }
+    }, LINK_RANGES.toString())
+    assert.deepEqual(await tab.page.evaluate(LINK_RANGES), ["30d"])
+    const week = (name) => (response) => {
+      const u = new URL(response.url())
+      return u.pathname === `/api/${name}` && u.searchParams.get("range") === "7d" && !u.searchParams.has("intent")
+    }
+    const answered = Promise.all(["overview", "web"].map((name) => tab.page.waitForResponse(week(name), { timeout: WAIT_MS })))
+    await tab.page.getByRole("combobox", { name: "Date range" }).click()
+    await tab.page.getByRole("option", { name: RANGES["7d"], exact: true }).click()
+    await answered
+    await tab.page.waitForTimeout(QUIET_MS)
+    const asked = tab.requests.map((u) => new URL(u)).filter((u) => ["/api/overview", "/api/web"].includes(u.pathname) && u.searchParams.get("range") === "7d")
+    assert.deepEqual(asked.map((u) => u.pathname).sort(), ["/api/overview", "/api/web"], "each asked once, not again by the page drawn for it")
+    assert.deepEqual(await tab.page.evaluate(() => window.sentWhile), [{ path: "/api/overview", links: ["30d"] }, { path: "/api/web", links: ["30d"] }],
+      "both asked while the page was still drawn for Last 30 days")
+    assert.deepEqual(await tab.page.evaluate(LINK_RANGES), ["7d"], "then drawn for Last 7 days")
+  } finally { await tab.close() }
+})
+
+test("a date range picked, then the one drawn picked again before the page is drawn for it, leaves no answer behind: Back to it asks again", async () => {
+  const tab = await open({ query: "?range=30d" })
+  try {
+    const day = (url) => url.pathname === "/api/web" && url.searchParams.get("range") === "24h" && !url.searchParams.has("intent")
+    // typed into the closed menu at once, as a quick hand types: "l" picks Last 24 hours, "last 3" then Last 30 days,
+    // the range drawn. React draws the menu's text between two keys (a microtask), the page only after them (a task)
+    await tab.page.evaluate(async () => {
+      const trigger = document.querySelector('[aria-label="Date range"]')
+      for (const key of "last 3") {
+        trigger.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
+        for (let turn = 0; turn < 5; turn++) await Promise.resolve()
+      }
+    })
+    await tab.page.waitForTimeout(QUIET_MS)
+    assert.deepEqual(await tab.page.evaluate(LINK_RANGES), ["30d"], "drawn for Last 30 days all along")
+    assert.equal(tab.requests.filter((u) => day(new URL(u))).length, 1, "Last 24 hours asked for in its pick")
+    await tab.page.evaluate(() => history.back())  // to the address Last 24 hours was picked at
+    await tab.page.waitForFunction(`(${LINK_RANGES.toString()})().join() === "24h"`, null, { timeout: WAIT_MS })
+    assert.equal(tab.requests.filter((u) => day(new URL(u))).length, 2, "asked for again, not the pick's answer taken")
+  } finally { await tab.close() }
+})
+
+test("the date range menu says the pick at once, before the page is drawn for it", async () => {
+  const tab = await open({ query: "?range=30d" })
+  try {
+    // which change of the page's DOM the menu's text and the links first say Last 7 days in: one commit is one call
+    await tab.page.evaluate(([linkRanges, label]) => {
+      const ranges = new Function(`return (${linkRanges})()`)
+      const trigger = document.querySelector('[aria-label="Date range"]')
+      let calls = 0
+      window.saidAt = { menu: null, page: null }
+      new MutationObserver(() => {
+        calls += 1
+        if (window.saidAt.menu === null && trigger.innerText.trim() === label) window.saidAt.menu = calls
+        if (window.saidAt.page === null && ranges().includes("7d")) window.saidAt.page = calls
+      }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["href"] })
+    }, [LINK_RANGES.toString(), RANGES["7d"]])
+    await tab.page.getByRole("combobox", { name: "Date range" }).click()
+    await tab.page.getByRole("option", { name: RANGES["7d"], exact: true }).click()
+    await tab.page.waitForFunction(() => window.saidAt.menu !== null && window.saidAt.page !== null, null, { timeout: WAIT_MS })
+    const said = await tab.page.evaluate(() => window.saidAt)
+    assert.ok(said.menu < said.page, `the menu says it in change ${said.menu}, the page in change ${said.page}`)
+    assert.equal(await tab.page.getByRole("combobox", { name: "Date range" }).innerText(), RANGES["7d"], "and still once the page is drawn")
+  } finally { await tab.close() }
+})
+
+test("while a picked date range's answers are on their way, the page under the header stays the old range's, links too: it is drawn for the new range once, with its data", async () => {
+  const tab = await open({ query: "?range=30d&step=/pricing&step=/signup" })
+  try {
+    let held
+    const week = (url) => url.pathname === "/api/web" && url.searchParams.get("range") === "7d" && !url.searchParams.has("intent")
+    const weekFunnel = (url) => url.pathname === "/api/funnel" && url.searchParams.get("range") === "7d"
+    await tab.page.route(week, (route) => { held = route })
+    await tab.page.route(weekFunnel, () => {})  // never answered: the funnel's card adds no link of its own
+    const asked = tab.page.waitForRequest((r) => week(new URL(r.url())), { timeout: WAIT_MS })
+    // the funnel's card follows the address (DashboardFunnel): its report for Last 7 days is asked for once the page
+    // is drawn again for the new address, the page's own answer held
+    const drawn = tab.page.waitForRequest((r) => weekFunnel(new URL(r.url())), { timeout: WAIT_MS })
+    await tab.page.getByRole("combobox", { name: "Date range" }).click()
+    await tab.page.getByRole("option", { name: RANGES["7d"], exact: true }).click()
+    await asked
+    await drawn
+    assert.equal(await tab.page.getByRole("combobox", { name: "Date range" }).innerText(), RANGES["7d"], "the menu says the pick")
+    assert.deepEqual(await tab.page.evaluate(LINK_RANGES), ["30d"], "the page under the header is still Last 30 days', as its numbers are")
+    await held.continue()
+    await tab.page.waitForFunction(`(${LINK_RANGES.toString()})().join() === "7d"`, null, { timeout: WAIT_MS })
   } finally { await tab.close() }
 })
 
@@ -878,6 +1003,8 @@ test("for every date range, the Agent block's named agent links and Watch replay
       await tab.page.getByRole("option", { name: RANGES[range], exact: true }).click()
       await tab.page.waitForURL((url) => new URLSearchParams(url.hash.split("?")[1]).get("range") === range, { timeout: WAIT_MS })
       await loaded
+      // asked in the pick itself, the answer may come before the page is drawn for the range: the page, then its links
+      await block.locator(`a[href="${expectedWatch(range)}"]`).waitFor({ timeout: WAIT_MS })
       await scrolled(tab.page)
       const agentHrefs = await block.getByRole("list", { name: WORDS.agentsByName }).getByRole("link").evaluateAll((all) => all.map((a) => a.getAttribute("href")))
       const watchHref = await block.getByRole("link", { name: WORDS.watchReplays }).getAttribute("href")

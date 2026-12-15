@@ -48,6 +48,7 @@ from agentcake.detect import hook_frames, interception, markers
 from agentcake.detect.shapes import count, distinct, is_finite, list_of, object_of
 from agentcake.detect.env_rules import load_rules
 from agentcake.detect.input_signals import GEO_ITEM, GEO_LAYOUT, hidden_input, pointer_input
+from agentcake.detect.rrweb_events import is_viewport_size
 
 # The lab's report kinds that start a page view: env.js's first report and raw.js's first report of a page.
 ENV_VIEW_START = "load"
@@ -57,9 +58,6 @@ RRWEB_EVENTS = "rrweb"
 BOTSCENT_ITEM = "lab_botscent"
 DOM_ADD_ITEM = "dom_add"
 BOTD_PROP_PREFIX = "botdprop_"  # env.js names BotD's distinctive-property groups botdprop_<kind>
-RRWEB_INCREMENTAL = 3  # protocol: rrweb EventType.IncrementalSnapshot
-RRWEB_META = 4  # protocol: rrweb EventType.Meta (width and height of the viewport at a full snapshot)
-RRWEB_VIEWPORT_RESIZE = 4  # protocol: rrweb IncrementalSource.ViewportResize
 PAGE_METHOD = "GET"
 COLLECT_METHOD = "POST"
 USER_AGENT = load("data/edge.json")["headers"]["user_agent"]  # the upload header ua_as_page compares with the page's
@@ -179,11 +177,9 @@ def _observations(index, parts):
             geometry = dict(zip(GEO_LAYOUT, item["g"]))
             out.append(_Size((index, 1, item.get("t") or 0), geometry.get("iw"), geometry.get("ih"),
                              geometry.get("oh")))
-    for event in parts.rrweb:
+    for event in filter(is_viewport_size, parts.rrweb):
         data = object_of(event.get("data"))
-        resize = event.get("type") == RRWEB_INCREMENTAL and data.get("source") == RRWEB_VIEWPORT_RESIZE
-        if event.get("type") == RRWEB_META or resize:
-            out.append(_Size((index, 1, event.get("timestamp") or 0), data.get("width"), data.get("height"), None))
+        out.append(_Size((index, 1, event.get("timestamp") or 0), data.get("width"), data.get("height"), None))
     return out
 
 

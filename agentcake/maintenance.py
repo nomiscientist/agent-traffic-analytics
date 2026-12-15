@@ -19,10 +19,19 @@ written (chunk_erase.note_round).
 As soon as it starts, before its first round, it places in visits all the tab sessions an AgentCake older than 0.6.2
 recorded (visit_upgrade.py: after a backup), so that the dashboard's counts are right at once instead of after rounds
 of a few seconds every maintenance_tick_ms; each round places, for visit_upgrade_round_ms at most, any that are left
-(after a failed backup, or what an older AgentCake added since), gives the sessions that went quiet their final
-verdict (judging.tick: judge_quiet_s) and, with what is left of its limit, judges anew the sessions an older judge
-judged (after an upgrade, a few each round). Then it computes the likely intents that are missing or stale, the newest
-sessions first (visit_intent.refresh: data/intent.json refresh round_ms at most).
+(after a failed backup, or what an older AgentCake added since), takes the request targets out of the Web Bot Auth check
+details an AgentCake before 0.6.7 kept, until none is left, starting no batch once target_details_round_ms of the round
+have passed (target_details.py), gives the sessions that went quiet their final verdict (judging.tick: judge_quiet_s)
+and, with what is left of its limit, judges anew the sessions an older judge judged (after an upgrade, a few each
+round). Then it computes the likely intents that are missing or stale, the newest sessions first (visit_intent.refresh:
+data/intent.json refresh round_ms at most), and the sessions' active times the same way (visit_time.refresh:
+data/intent.json time_refresh round_ms at most), which the dashboard reads.
+
+All of that, the placing of older sessions, the targets taken out of old check details, judging, intents, active
+times and the night work, waits after serve restarted soon after starting it several times in a row (restart_loop.py):
+its memory grows with the data, and what brought serve to its memory limit would bring it there again after each
+start. Meanwhile the rounds seal, note, give back space and checkpoint, as ever; the first round that need not wait
+begins the work, and it waits no more.
 
 Upkeep.tick(now_ms) is one round; the tests call it with a clock and replaced probes, so nothing sleeps. A round that
 fails goes to cake.log, and the next one tries again; an error that cannot be written there (the disk full: cake.log is
@@ -36,9 +45,12 @@ import time
 import traceback
 from datetime import timedelta
 
-from agentcake import chunk_erase, judging, recompress, space, store, streams, visit_intent, visit_upgrade
+from agentcake import (chunk_erase, judge_stops, judging, liveness, process_memory, recompress, restart_loop, space,
+                       store, streams, target_details, visit_intent, visit_time, visit_upgrade)
 from agentcake.config import load_cfg
 from agentcake.storage_config import SETTINGS, now_ms as clock_ms, when
+from agentcake.units import MS_PER_S, S_PER_MIN
+from agentcake.wording import text
 
 POWER_SUPPLIES = "/sys/class/power_supply"
 AC_OFFLINE = 0  # protocol: GetSystemPowerStatus's ACLineStatus on battery (1 is AC power, 255 unknown)
@@ -115,15 +127,35 @@ class Upkeep:
         self.next_heavy_ms = None
         self.noted = False  # whether a round since cake started noted the files written (chunk_erase.note_round)
         self.failed = {}  # what the night's recompression failed on, and when (recompress.run)
+        self.restarts = liveness.restarts()  # as serve started, a lost stop counted (note_lost): the hold's source
+        self.watched = liveness.watched(load_cfg())  # whether the young work is marked (restart_loop.mark)
+        self.said = False  # whether the log said the hold (held)
 
     def heavy_due(self, now_ms):
         return self.next_heavy_ms is None or now_ms >= self.next_heavy_ms
 
+    def held(self, now_ms):
+        """Whether the background work waits after restarts in a row (restart_loop.hold, decided at the first round),
+        said once in the log; the first time it need not wait begins it (restart_loop.begin), and on a server marks it
+        then, before its first step runs (liveness.note_work), the watch's rounds after."""
+        hold = restart_loop.hold(self.restarts, now_ms, process_memory.limit_bytes)
+        if hold is None:
+            if restart_loop.begin() and self.watched:
+                liveness.note_work(now_ms)
+            return False
+        if not self.said:
+            self.said = True
+            left_min = -(-(hold["until_ms"] - now_ms) // (S_PER_MIN * MS_PER_S))  # rounded up
+            print(text("restart_loop_held", count=hold["restarts"], minutes=left_min), file=sys.stderr, flush=True)
+        return True
+
     def tick(self, now_ms):
         """One round: seal quiet windows, note the chunk files written, give back the space of dropped chunks, the
-        checkpoint a reader stopped; then the upgrade to visits, judging and the likely intents; at most every
+        checkpoint a reader stopped; then, unless the work waits (held), the upgrade to visits, the targets taken out
+        of old check details, judging, the likely intents and the active times; at most every
         maintenance_recompress_every_ms, the night work if it is time. A step that fails as a whole (a window that fails
         is left on its own: streams.py) goes to cake.log and holds back none of the rest; the next round tries again."""
+        started_ms = clock_ms()
         with store.LOCK:
             con = store.db()
             try:
@@ -135,10 +167,17 @@ class Upkeep:
                 store.checkpoint_if_due(con)  # one a reader stopped after something was deleted for good
             finally:
                 con.close()
+        if self.held(now_ms + clock_ms() - started_ms):  # the time it is now: the light steps can take seconds
+            return
         budget = timedelta(milliseconds=load_cfg()["visit_upgrade_round_ms"]) / timedelta(seconds=1)
         try:
             visit_upgrade.step(now_ms, deadline=time.monotonic() + budget)
         except Exception:  # the upgrade tries again next round; judging and the night work must not wait for it
+            _log_error()
+        budget = timedelta(milliseconds=self.cfg["target_details_round_ms"]) / timedelta(seconds=1)
+        try:
+            target_details.step(now_ms, deadline=time.monotonic() + budget)
+        except Exception:  # the next round goes on where it stopped; judging and the night work must not wait for it
             _log_error()
         try:
             judging.tick(now_ms)
@@ -146,6 +185,10 @@ class Upkeep:
             _log_error()
         try:
             visit_intent.refresh(time.monotonic() + visit_intent.round_s())
+        except Exception:  # the next round tries again; the active times and the night work must not wait for it
+            _log_error()
+        try:
+            visit_time.refresh(time.monotonic() + visit_time.round_s())
         except Exception:  # the next round tries again; the night work must not wait for it
             _log_error()
         if not self.heavy_due(now_ms):
@@ -185,12 +228,19 @@ class Upkeep:
 def start(cfg=SETTINGS):
     """Run Upkeep rounds every maintenance_tick_ms in a daemon thread (it ends with the process), after placing at
     once every tab session an older AgentCake recorded (visit_upgrade.step with no deadline: each batch is one
-    transaction, so collect goes on in between). Returns the Event that stops it."""
+    transaction, so collect goes on in between), unless the work waits (Upkeep.held): the rounds place them later.
+    Returns the Event that stops it. First a stop the last process could not record counts (liveness.note_lost), so
+    that the hold is decided with it; then, before any judgement, the judgements the last process left cut short are
+    counted (judge_stops.settle)."""
+    liveness.note_lost(load_cfg())
+    judge_stops.settle()
     upkeep, stop = Upkeep(cfg), threading.Event()
+    visit_time.basis()  # of the files this process started from, before an upgrade in place may change them
 
     def loop():
         try:
-            visit_upgrade.step(clock_ms(), deadline=None)
+            if not upkeep.held(clock_ms()):
+                visit_upgrade.step(clock_ms(), deadline=None)
         except Exception:  # the rounds try again; the other upkeep must not wait for it
             _log_error()
         while not stop.wait(timedelta(milliseconds=cfg["maintenance_tick_ms"]) / timedelta(seconds=1)):

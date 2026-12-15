@@ -2,8 +2,11 @@
 
 The moments are schedule.py's, on the sessions row's end_ms (newest data) and judged_ms (latest verdict):
     state(con, session_id) -> schedule.State      collect reads it before it keeps a batch
-    on_data(session_id, before, now_ms, public)   after collect committed a batch: judge now, or (on a server, inside
-                                                  public_judge_interval_ms) wait for the interval, a tick or an open
+    on_data(session_id, before, now_ms, public, outranks=False)
+                                                  after collect committed a batch: judge now, or (on a server, inside
+                                                  public_judge_interval_ms) wait for the interval, a tick or an open;
+                                                  a batch whose Web Bot Auth result outranks the session's kept ones
+                                                  is judged now
     tick(now_ms)                                  the maintenance round: the final verdict of sessions gone quiet,
                                                   then, with what is left of its limit, sessions an older judge judged
     on_open(session_id, now_ms=None)              a replay or a session's page is opened: judge it when its verdict
@@ -20,6 +23,8 @@ The moments are schedule.py's, on the sessions row's end_ms (newest data) and ju
                                                   and the tab's later sessions, whose judge reads its signals
     judge_again_styles(con, digests)              the same for the sessions that use these stylesheets, kept again
                                                   in such a form (styles.py)
+    set_aside(con, session_id)                    its judgements keep stopping serve (judge_stops.py): this judge
+                                                  failed on it, as its data stands
 A judgement reads the session's evidence (evidence.py), runs verdict.judge() (a listed Bot and too few actions never
 reach the behaviour model) and writes the sessions row (class, Agent row, name, confidence, reasons and layers as
 JSON, the rest of the verdict, cake 0.3.4's columns space.py reads, and the first and last recorded action that a
@@ -46,7 +51,8 @@ next upload or the round's final verdict, and the page shows the verdicts they h
 session the public listener leaves public_judge_interval_ms apart. An opened session's page does the same (on_open).
 
 Everything runs on this computer: no AI service, no network. A judgement that fails is rolled back and written to the
-log (cake.log) with its traceback, and the upload, the maintenance round or the page that asked goes on. The session
+log (cake.log) with its traceback, or in one line when this Python lacks the codec of its data (judge_waits.py),
+and the upload, the maintenance round or the page that asked goes on. The session
 keeps its previous verdict (none at all: the pages show it as a Human on thin evidence) and its judged_ms, so the data
 its verdict did not see keeps its replay from being freed for space (space.py); its model_version says which judge
 failed on which data (FAILED, its end_ms then), on a Python that reads which codecs (judge_here()), and the same judge
@@ -57,15 +63,18 @@ does any judge once its data is in a form this Python reads (judge_again()): an 
 zstd, which a Python without compression.zstd cannot read, and the night rewrites the session's chunks, the
 stylesheets they use, and those of the tab's earlier session, whose signals its judge reads, and a visit that sends a
 stylesheet again keeps it in such a form. judge_again() looks among the sessions whose judgement failed alone (the index
-sessions_failed): the table keeps every session by default.
+sessions_failed): the table keeps every session by default. A judgement that failed for want of this computer's
+resources (no memory, too many open files, a busy database), not for its data, is let go by the maintenance round once
+failure_wait's wait is over, also after a restart (judge_waits.py: its model_version ends in FOR_WANT). A judgement
+that stops serve raises no error: one cut short so several times in a row is set aside as failed (judge_stops.py).
 """
 import functools
 import hashlib
 import json
 import os
-import traceback
 
-from agentcake import activity, codecs, datafiles, evidence, judge_pause, paths, store, visit_verdict
+from agentcake import (activity, codecs, datafiles, evidence, judge_pause, judge_stops, judge_waits, paths, store,
+                       visit_verdict)
 from agentcake.config import load_cfg
 from agentcake.detect import verdict, verdict_text
 from agentcake.detect.schedule import Schedule, State
@@ -87,16 +96,16 @@ FAILED = "failed:"  # model_version after a judgement that failed: FAILED, the s
 # the model_version of a session this judge failed on as its data stands, on a Python that reads the same codecs (the
 # parameter: judge_here()): such a session is not tried again (see above)
 FAILED_HERE = f"('{FAILED}' || end_ms || ':' || ?)"
+FOR_WANT = judge_waits.FOR_WANT  # after FAILED_HERE: the failure was this computer's, not its data's
+NOT_FAILED_HERE = f"rtrim(model_version, '{FOR_WANT}') IS NOT {FAILED_HERE}"
 # the sessions whose judgement failed: the WHERE of the index sessions_failed (schema.sql) word for word, so that a
 # query that repeats it reads those rows alone
 FAILED_ROWS = "model_version >= 'failed:' AND model_version < 'failed;'"
-OLDER = ("judged_ms > 0 AND model_version IS NOT ? AND replay_freed_ms IS NULL AND end_ms <= ? "
-         f"AND model_version IS NOT {FAILED_HERE}")
+OLDER = f"judged_ms > 0 AND model_version IS NOT ? AND replay_freed_ms IS NULL AND end_ms <= ? AND {NOT_FAILED_HERE}"
 OLDER_JUDGE = f"SELECT id FROM sessions WHERE {OLDER} ORDER BY end_ms DESC LIMIT ?"
 FINALS = ("SELECT id, end_ms, judged_ms FROM sessions WHERE (verdict_class IS NOT NULL OR judged_ms = 0) AND "
-          "judged_ms < end_ms + ? AND end_ms <= ? AND replay_freed_ms IS NULL "
-          f"AND model_version IS NOT {FAILED_HERE}")
-STALE = f"judged_ms < end_ms AND model_version IS NOT {FAILED_HERE}"  # what a page judges first (catch_up)
+          f"judged_ms < end_ms + ? AND end_ms <= ? AND replay_freed_ms IS NULL AND {NOT_FAILED_HERE}")
+STALE = f"judged_ms < end_ms AND {NOT_FAILED_HERE}"  # what a page judges first (catch_up)
 
 
 def load_numbers():
@@ -152,6 +161,12 @@ def judge_again(con, session_id):
                       "(SELECT pv FROM batches WHERE session_id = ?))", (session_id, session_id))
 
 
+def set_aside(con, session_id):
+    """Its judgements keep stopping serve (judge_stops.py): mark the session as one this judge failed on, as its data
+    stands, as a failure of its data (the module docstring), in the caller's transaction."""
+    con.execute(f"UPDATE sessions SET model_version={FAILED_HERE} WHERE id=?", (judge_here(), session_id))
+
+
 def judge_again_styles(con, digests):
     """judge_again() for the sessions with a chunk that uses one of these stylesheets (a hash is never inside
     another in a chunk's list: all have the same length)."""
@@ -167,10 +182,14 @@ def _judge_again(con, which, args):
     not written again, and one with a chunk in a codec this Python cannot read is left as it failed: it would only fail
     again (a visit that sends a stylesheet again, on a Python without compression.zstd)."""
     readable = codecs.readable()
-    con.execute(f"UPDATE sessions SET model_version=? || end_ms || ':' WHERE {FAILED_ROWS} "
-                f"AND model_version IS NOT ? || end_ms || ':' AND ({which}) AND NOT EXISTS (SELECT 1 FROM chunks u "
-                f"WHERE u.session_id = sessions.id AND u.codec NOT IN ({', '.join('?' * len(readable))}))",
-                (FAILED, FAILED, *args, *readable))
+    return con.execute(f"UPDATE sessions SET model_version=? || end_ms || ':' WHERE {FAILED_ROWS} "
+                       f"AND model_version IS NOT ? || end_ms || ':' AND ({which}) AND NOT EXISTS (SELECT 1 FROM "
+                       f"chunks u WHERE u.session_id = sessions.id AND u.codec NOT IN "
+                       f"({', '.join('?' * len(readable))}))", (FAILED, FAILED, *args, *readable)).rowcount
+
+
+def _let_go():
+    judge_waits.let_go(_judge_again, FAILED)
 
 
 def _plan(c, public, now_ms):
@@ -183,11 +202,12 @@ def state(con, session_id):
     return State(row[0] or 0, row[1] or 0) if row else State(0, 0)
 
 
-def on_data(session_id, before, now_ms, public, c=None):
-    """New data of the session was committed at now_ms; before: state() read before it was kept. Returns the
-    schedule's Decision."""
+def on_data(session_id, before, now_ms, public, c=None, outranks=False):
+    """New data of the session was committed at now_ms; before: state() read before it was kept; outranks: its Web
+    Bot Auth result is better than every one the session kept before (collect.py), judged now whatever the interval.
+    Returns the schedule's Decision."""
     c = c or load_cfg()
-    decision, _ = _plan(c, public, now_ms).on_data(before)
+    decision, _ = _plan(c, public, now_ms).on_data(before, outranks)
     if decision.judge:
         store.locked(lambda con: _judge_logged(con, session_id, now_ms, c))
     return decision
@@ -199,6 +219,7 @@ def tick(now_ms, c=None, limit=None):
     judge judged (cake 0.3.4's among them); each in turn (_each_in_turn). A session whose replay was freed keeps its
     verdict (rejudge) and is left out. Returns how many were judged."""
     c = c or load_cfg()
+    _let_go()
     plan = _plan(c, bool(c.get("public_listen")), now_ms)
     limit = limit or c["stale_judge_batch_sessions"]
 
@@ -231,7 +252,7 @@ def on_open(session_id, now_ms=None, c=None):
         if not row:
             return None
         end_ms, judged_ms, version = row
-        if version == f"{FAILED}{end_ms}:{judge_here()}":  # this judge failed on this data already, here
+        if (version or "").rstrip(FOR_WANT) == f"{FAILED}{end_ms}:{judge_here()}":  # this judge failed on it, here
             return False
         older_judge = bool(judged_ms) and version != model_version()
         plan = _plan(c, bool(c.get("public_listen")), now_ms)
@@ -296,18 +317,21 @@ def _judge_logged(con, session_id, now_ms, c):
     con.execute("SAVEPOINT judging")
     try:
         result = rejudge(con, session_id, now_ms, c)
-    except Exception:  # a session that cannot be judged must not stop collect, a page or the round (see the docstring)
+    except Exception as error:  # a session that cannot be judged must not stop collect, a page or the round (above)
         con.execute("ROLLBACK TO judging")
-        traceback.print_exc()
-        con.execute(f"UPDATE sessions SET model_version={FAILED_HERE} WHERE id=?", (judge_here(), session_id))
+        con.execute(f"UPDATE sessions SET model_version={FAILED_HERE} || ? WHERE id=?",
+                    (judge_here(), judge_waits.remember(session_id, error), session_id))
         result = None
+    else:
+        judge_waits.succeeded(session_id)
     con.execute("RELEASE judging")
     return result
 
 
 def rejudge(con, session_id, now_ms=None, c=None):
     """Judge the session now and write the verdict, in the caller's transaction; returns the verdict (None when
-    the session is unknown or its replay was freed, whose verdict stands)."""
+    the session is unknown or its replay was freed, whose verdict stands, or when a judgement of it stopped serve and
+    its wait has not passed: judge_stops.held, it is left as it is, for the round to judge once it has)."""
     now_ms = now_ms or clock_ms()
     row = con.execute("SELECT replay_freed_ms FROM sessions WHERE id=?", (session_id,)).fetchone()
     if row is None:
@@ -315,11 +339,16 @@ def rejudge(con, session_id, now_ms=None, c=None):
     if row[0]:  # its replay was removed to free space: the verdict made from it stands (0.3.4)
         con.execute("UPDATE sessions SET judged_ms=MAX(judged_ms, end_ms) WHERE id=?", (session_id,))
         return None
-    with judge_pause.region(store.LOCK):  # a loop's judgement gives way to pages as it reads and judges, not writes
-        case, raw, rrweb = evidence.session_evidence(con, session_id, c, now_ms / MS_PER_S)
-        result = verdict.judge(case, raw=raw, rrweb=rrweb)
-        actions = activity.span(raw, rrweb, activity.page_starts(con, session_id))
-    _write(con, session_id, result, now_ms, actions)
+    if judge_stops.held(session_id):  # a judgement of it stopped serve, and its wait has not passed: the round's then
+        return None
+    # judge_stops: what serve's next start reads of a judgement that stopped it, until its verdict is written;
+    # judge_pause: a loop's judgement gives way to pages as it reads and judges, not as it writes
+    with judge_stops.under(session_id):
+        with judge_pause.region(store.LOCK):
+            case, raw, rrweb = evidence.session_evidence(con, session_id, c, now_ms / MS_PER_S)
+            result = verdict.judge(case, raw=raw, rrweb=rrweb)
+            actions = activity.span(raw, rrweb, activity.page_starts(con, session_id))
+        _write(con, session_id, result, now_ms, actions)
     return result
 
 

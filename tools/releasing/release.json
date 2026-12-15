@@ -28,11 +28,33 @@
     "outputs": ["agentcake/data", "docs/agents.md"]
   },
   "caddyfile": {
-    "$comment": "deploy/Caddyfile trusts Cloudflare's proxies, so the visitor's address comes from CF-Connecting-IP on a subdomain someone sets to Proxied. `release.py refresh` writes the ranges of the lists' range_id entry into the file's one line that starts with directive; `release.py build` refuses a commit whose line names other ranges (caddyfile.py).",
+    "$comment": "deploy/Caddyfile names Cloudflare's proxies in its site's @cloudflare matcher, so the visitor's address comes from CF-Connecting-IP on a subdomain someone sets to Proxied, for AgentCake's site alone. `release.py refresh` writes the ranges of the lists' range_id entry into the file's one line that starts with directive; `release.py build` refuses a commit whose line names other ranges (caddyfile.py).",
     "file": "deploy/Caddyfile",
     "ranges_file": "agentcake/data/lists/ip_ranges.json",
     "range_id": "cloudflare",
-    "directive": ["trusted_proxies", "static"]
+    "directive": ["remote_ip"]
+  },
+  "base_image": {
+    "$comment": "The Dockerfile's base image, named by its digest in the file's one line that sets arg, so that every build of a release starts from the same bytes: AgentCake's image is reproducible bit for bit (.github/workflows/image.yml builds it twice and compares). `release.py refresh` moves the digest to the one Docker Hub's registry serves for the tag, asked anonymously as `docker pull` does: a token from token_url for token_service, then the tag's index, which must list every one of platforms (the image's, as image.yml builds them); official images are in official_namespace. `release.py build` refuses a Dockerfile whose base image has no digest (base_image.py).",
+    "file": "Dockerfile",
+    "arg": "PYTHON_IMAGE",
+    "registry": "https://registry-1.docker.io/v2/",
+    "token_url": "https://auth.docker.io/token",
+    "token_service": "registry.docker.io",
+    "official_namespace": "library",
+    "index_media_types": ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"],
+    "platforms": ["linux/amd64", "linux/arm64"],
+    "timeout_s": 30
+  },
+  "image_sources": {
+    "$comment": "image_sources.py: what AgentCake's image holds and the source of the parts whose licence asks for it. A Debian package is offered with its source when a licence its copyright file names is of one of source_licences (or the image names none); the source package at its exact version comes from Debian's archive of every version, snapshot.debian.org: snapshot_srcfiles lists its files with their SHA-1, snapshot_file serves each. CPython, which the python image builds from python.org's source (PYTHON_VERSION, PYTHON_SHA256 in its config), is under python_licence, which asks for no source; python_source is that source, in the folder of its final version (3.15.0 for 3.15.0rc1), as python.org files it. The source image (ghcr.io/tartini-ai/agentcake:<version>-source, which .github/workflows/image.yml builds from the folder fetch writes and source_image.py checks) holds that folder as image_folder.",
+    "source_licences": ["GPL", "LGPL", "AGPL", "MPL", "Sleepycat"],
+    "python_licence": "PSF-2.0",
+    "snapshot_srcfiles": "https://snapshot.debian.org/mr/package/{source}/{version}/srcfiles?fileinfo=1",
+    "snapshot_file": "https://snapshot.debian.org/file/{sha1}",
+    "python_source": "https://www.python.org/ftp/python/{folder}/Python-{version}.tar.xz",
+    "timeout_s": 120,
+    "image_folder": "source"
   },
   "web": {
     "$comment": "The local pages: built in the exported commit's web folder (npm ci runs no install script of any package: none is needed, and npm 10 and 11 then install alike) and copied into the package, under the folder agentcake/data/web.json names (settings_key), where agentcake.paths.web_folder() looks first.",
@@ -41,6 +63,11 @@
     "commands": [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"], ["npm", "run", "build"]],
     "settings_file": "agentcake/data/web.json",
     "settings_key": ["folders", "release"],
+    "precompress": {
+      "$comment": "webapp.py writes <file>.gz beside each copied file of a suffix web.json serves (its types) when gzip at level makes it smaller than keep_below of its size, and agentcake/compression.py serves that copy to a browser that accepts gzip. Level 9, the smallest, with no time and no name in the header, so the copy's bytes depend on the file and on the zlib that compressed it (the build's summary names it); kept only when it saves at least a twentieth, as WhiteNoise keeps the copies of the static files PostHog 1.0 served (whitenoise/compress.py: below 95%). A PNG or a WOFF2 font is already compressed and gets none.",
+      "level": 9,
+      "keep_below": 0.95
+    },
     "notices": {
       "$comment": "The third-party notices `npm run build` writes into the compiled pages (web/scripts/notices.mjs): their file name in web/notices.json; notices.py checks that the copied pages hold them and that the packages they list are the versions the lockfile locks.",
       "settings_file": "web/notices.json",

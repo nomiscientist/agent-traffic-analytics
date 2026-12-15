@@ -1,13 +1,23 @@
 """The watch `agentcake serve` keeps on itself, so that a server that stops answering is started again instead of
 hanging, and what /api/health and doctor say of its memory.
 
-    start(listeners, c) -> threading.Event  tell systemd that serve is ready (READY=1, sd_notify.py), and on a server
-                                             watch it in a daemon thread until the Event is set (serve's end)
+    start(listeners, c) -> threading.Event  tell systemd that serve is ready (READY=1, sd_notify.py), and where it is
+                                             watched (watched(c)) watch it in a daemon thread until the Event is set
+                                             (serve's end)
+    watched(c) -> bool                       whether the watch runs: on a server, or wherever systemd watches serve
+    note_lost(c)                             at a start: a stop the last process could not record, a restart (lost)
+    note_work(at_ms)                         as the background work begins, and at each round of the watch: its mark
+                                             (restart_loop.mark) while it is younger than quick_s, then settle(), once
+    settle()                                 the background work has run quick_s: the restarts before it end their
+                                             series (restart_loop.py)
     restart_status() -> int|None             exit_status once the watch ended serve to have it started again (serve()
                                              returns it), else None
     status() -> dict                         /api/health's "memory": used_bytes, limit_bytes (None off Linux),
-                                             restarts, the last restarts the watch made (oldest first), and reclaim,
-                                             the last time it freed memory (memory_reclaim.last: None before one)
+                                             restarts, the last restarts the watch made (oldest first), reclaim,
+                                             the last time it freed memory (memory_reclaim.last: None before one),
+                                             and hold, until when the background work waits after restarts in a row,
+                                             as the upkeep decided it (restart_loop.hold: None when it does not, and
+                                             before its first round)
     Watch(listeners, probe, memory, clock, reclaim).round()  one check: "ok", "missed" (a listener did not answer) or
                                              ("restart", why, facts); the tests run it with their own probe, memory,
                                              clock and reclaim
@@ -32,10 +42,14 @@ whose watch has stopped, and one that has not been well for WatchdogSec (deploy/
 first.
 
 A restart writes one line in the log, adds the restart to restarts_file in the data folder (the last restarts_kept),
-stops serve as SIGTERM does (serve_stop.stop_serving) and has serve() return exit_status, so that the service manager
-starts it again: systemd's Restart=on-failure (deploy/cake.service), Docker Compose's restart: unless-stopped
-(docker-compose.yml). A stop that has not ended after stop_wait_s ends the process there (os._exit), after at most
-line_wait_s for its own log line.
+with how long the background work had run and serve's memory limit, for the guard against restart loops
+(restart_loop.py), stops serve as SIGTERM does (serve_stop.stop_serving) and has serve() return exit_status, so that the
+service manager starts it again:
+systemd's Restart=on-failure (deploy/cake.service), Docker Compose's restart: unless-stopped (docker-compose.yml). A
+stop that has not ended after stop_wait_s ends the process there (os._exit), after at most line_wait_s for its own log
+line. A stop the watch never sees, the kernel's OOM killer or systemd's watchdog ending serve, leaves the mark of the
+young background work (restart_loop.mark, kept up to date by each round of the watch: note_work), and the next
+start records it as a restart too, why lost (note_lost).
 
 Why: at its memory limit a process is not stopped by the kernel, which takes back the pages of the files it reads (its
 own code, the database's) and reads them again, over and over (cgroup v2 memory.max); serve can then wait so long for
@@ -57,7 +71,7 @@ import threading
 import time
 import traceback
 
-from agentcake import files, memory_reclaim, paths, process_memory, sd_notify
+from agentcake import files, judge_stops, memory_reclaim, paths, process_memory, restart_loop, sd_notify
 from agentcake.datafiles import load
 from agentcake.serve_stop import stop_serving
 from agentcake.storage_config import now_ms
@@ -65,9 +79,10 @@ from agentcake.units import BYTES_PER_MB
 from agentcake.wording import text
 
 OK, MISSED, RESTART = "ok", "missed", "restart"
-MEMORY, STALLED = "memory", "stalled"  # why serve restarted (restarts_file, the log line, doctor)
-FACTS = {MEMORY: {"used_bytes": int, "limit_bytes": int}, STALLED: {"address": str}}  # what restarts_file keeps of each
+MEMORY, STALLED, LOST = "memory", "stalled", "lost"  # why serve restarted (restarts_file, the log line, doctor)
+FACTS = {MEMORY: {"used_bytes": int, "limit_bytes": int}, STALLED: {"address": str}, LOST: {}}  # kept of each
 _restarted = []  # exit_status, once the watch has asked serve to end (restart_status())
+_WRITING = threading.Lock()  # one change of restarts_file at a time: a restart's record and settle() (the upkeep's)
 
 
 def settings():
@@ -77,14 +92,54 @@ def settings():
 def start(listeners, c):
     stop, systemd = threading.Event(), settings()["systemd"]
     sd_notify.notify(systemd["ready"])
-    pings = sd_notify.watchdog_s()
-    if not c.get("public_listen") and pings is None:
+    if not watched(c):
         return stop
+    pings = sd_notify.watchdog_s()
     if pings is not None:  # systemd's watchdog ends a stuck process with SIGABRT: each thread's stack goes to the log
         faulthandler.enable()
     watch = Watch(listeners)
     threading.Thread(target=_loop, args=(watch, listeners, stop, pings), name="cake-liveness", daemon=True).start()
     return stop
+
+
+def watched(c):
+    return bool(c.get("public_listen")) or sd_notify.watchdog_s() is not None
+
+
+def note_lost(c):
+    """At a start, before the background work: the mark the last process left (restart_loop.left), the stop it stands
+    for recorded as a restart (lost: when the work last ran, how long it had, the memory limit then) and said in the
+    log, where serve is watched; elsewhere nothing restarts serve, and the mark only goes."""
+    left = restart_loop.left()
+    if left is not None and watched(c):
+        entry = {"at_ms": left["at_ms"], "why": LOST, "work_s": left["work_s"]}
+        if type(left.get("limit_bytes")) is int:
+            entry["limit_bytes"] = left["limit_bytes"]
+        _say(text("liveness_lost", seconds=left["work_s"]))
+        _said_failed(_keep(lambda kept: kept + [entry]))
+    restart_loop.unmark(for_good=False)
+
+
+def note_work(at_ms):
+    """The background work's mark at at_ms (restart_loop.mark: how long it has run, the memory limit) while it is
+    younger than quick_s, so that a stop the watch never sees is recorded within a round of when it came; once it has
+    run quick_s, settle(), once. Nothing before the work began, or once its mark went for good."""
+    work = restart_loop.work_s()
+    if work is None or not restart_loop.marking():
+        return
+    if work < restart_loop.settings()["quick_s"]:
+        restart_loop.mark(at_ms, _limit())
+    else:
+        settle()
+
+
+def settle():
+    """The background work has run quick_s: the restarts before it lose their work_s, so that they count in no series
+    (restart_loop.py), as Kubernetes forgets a container's back-off after a run; they stay, for doctor and /api/health.
+    The mark goes for good. A full disk leaves them as they were: the next run that reaches quick_s tries again."""
+    if any("work_s" in entry for entry in restarts()):
+        _keep(lambda kept: [{key: value for key, value in entry.items() if key != "work_s"} for entry in kept])
+    restart_loop.unmark()
 
 
 def restart_status():
@@ -95,6 +150,10 @@ def _loop(watch, listeners, stop, pings):
     cfg = watch.cfg
     wait = min(cfg["check_s"], pings) if pings else cfg["check_s"]
     while not stop.wait(wait):
+        try:
+            note_work(now_ms())
+        except Exception:  # a mark that fails (a full disk) keeps no round from its checks: the next one marks again
+            traceback.print_exc()
         try:
             found = watch.round()
         except Exception:  # a round that fails must not end the watch: the next one tries again
@@ -212,9 +271,11 @@ def restart(why, facts, listeners):
                          daemon=True).start()
     except Exception:  # no thread to be had (one way a server stops answering), or no memory for one: end now, the
         with contextlib.suppress(Exception):  # restart recorded first (a file does not wait for a reader, as a log may)
+            judge_stops.stopping(why)
             _record(why, facts, cfg)
         os._exit(cfg["exit_status"])
     try:
+        judge_stops.stopping(why)  # which judgement it cuts short, and why (before a log line that may block)
         print(text("liveness_restart_" + why, **facts), file=sys.stderr, flush=True)
         _record(why, facts, cfg)
     finally:
@@ -236,8 +297,9 @@ def _say(line):
 
 
 def status():
-    return {"used_bytes": process_memory.anon_bytes(), "limit_bytes": process_memory.limit_bytes(),
-            "restarts": restarts(), "reclaim": memory_reclaim.last()}
+    kept, limit = restarts(), process_memory.limit_bytes()
+    return {"used_bytes": process_memory.anon_bytes(), "limit_bytes": limit, "restarts": kept,
+            "reclaim": memory_reclaim.last(), "hold": restart_loop.hold(kept, now_ms(), lambda: limit, decide=False)}
 
 
 def restarts():
@@ -257,18 +319,50 @@ def _as_recorded(entry):
 
 
 def _record(why, facts, cfg):
+    """The restart, last in restarts_file, with work_s when the background work had begun, and serve's memory limit
+    (restart_loop.py); the mark of the young work then goes for good: this stop is counted here. 0.6.6 reads a memory
+    or a stalled entry as its own (_as_recorded checks the keys it knows) and keeps it whole; a lost one it drops."""
     entry = {"at_ms": now_ms(), "why": why, **{key: facts[key] for key in FACTS[why]}}
-    kept = (restarts() + [entry])[-cfg["restarts_kept"]:]
-    path = _restarts_file()
-    staging = f"{path}.{os.getpid()}"
+    work_s, limit = restart_loop.work_s(), facts["limit_bytes"] if "limit_bytes" in facts else _limit()
+    if work_s is not None:
+        entry["work_s"] = work_s
+    if type(limit) is int:
+        entry["limit_bytes"] = limit
     try:
-        with files.naming(staging), open(staging, "w", encoding="utf-8") as f:
-            json.dump(kept, f)
-        files.replace(staging, path)
-    except OSError as error:  # a full disk: the restart goes on without its record
-        with contextlib.suppress(OSError):  # gone, or never made
-            os.remove(staging)
+        _said_failed(_keep(lambda kept: kept + [entry], cfg))
+    finally:
+        restart_loop.unmark()
+
+
+def _limit():
+    try:
+        return process_memory.limit_bytes()
+    except Exception:  # no memory, or no file to be had (one way a server stops answering): the restart is recorded
+        return None
+
+
+def _said_failed(error):
+    if error is not None:  # a full disk: serve goes on without the record
         print(text("liveness_record_failed", error=error), file=sys.stderr, flush=True)
+
+
+def _keep(change, cfg=None):
+    """restarts_file as change(the restarts kept, oldest first) gives them, the last restarts_kept, one change at a
+    time; the OSError that left it as it was (a full disk), else None."""
+    cfg = cfg or settings()
+    with _WRITING:
+        kept = change(restarts())[-cfg["restarts_kept"]:]
+        path = _restarts_file()
+        staging = f"{path}.{os.getpid()}"
+        try:
+            with files.naming(staging), open(staging, "w", encoding="utf-8") as f:
+                json.dump(kept, f)
+            files.replace(staging, path)
+        except OSError as error:
+            with contextlib.suppress(OSError):  # gone, or never made
+                os.remove(staging)
+            return error
+    return None
 
 
 def _restarts_file():

@@ -1,4 +1,4 @@
-"""Web Bot Auth behind a front door that replaces Host (agentcake.detect.webbotauth.SessionVerifier).
+"""Web Bot Auth behind a front door that replaces Host (agentcake.detect.webbotauth_sessions.SessionVerifier).
 
     python3 -I -m unittest discover -s tests -p test_webbotauth_names.py -v      (from the repository root)
 
@@ -13,14 +13,15 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_webbotauth import AGENT, NOW, SHIPPED, flip_signature_bit, request, sign  # noqa: E402
-from agentcake.detect import webbotauth  # noqa: E402
+from agentcake.detect import webbotauth, webbotauth_sessions  # noqa: E402
 from agentcake.detect.webbotauth import DECLARED, INVALID, VERIFIED  # noqa: E402
 
 
 class OtherNames(unittest.TestCase):
     def setUp(self):
         self.signed = request(sign([], AGENT, "sig1", ('"@authority"', '"signature-agent"'), "https://agent.example"))
-        self.sessions = webbotauth.SessionVerifier({"agent.example": [AGENT.jwk]}, SHIPPED, clock=lambda: NOW + 10)
+        self.sessions = webbotauth_sessions.SessionVerifier({"agent.example": [AGENT.jwk]}, SHIPPED,
+                                                            clock=lambda: NOW + 10)
 
     def test_a_signature_made_for_another_name_of_the_site_verifies(self):
         """A front door that replaces Host (nginx's default proxy_set_header Host $proxy_host, CloudFront) changes the

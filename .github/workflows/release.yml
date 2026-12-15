@@ -23,6 +23,8 @@ jobs:
     permissions:
       contents: write # to create the draft release and upload its files
     steps:
+      - name: Git's default branch, named before the checkout's git init
+        run: git config --global init.defaultBranch main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

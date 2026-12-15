@@ -24,6 +24,7 @@ import threading
 import unittest
 from unittest import mock
 
+import cake_home
 import geo_fixtures
 from agentcake import cli, config, geoip, geoip_build, wording
 from agentcake.detect import lists, lists_build
@@ -66,6 +67,7 @@ class BuildCase(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="cake-geo-build-test-")
         self.addCleanup(shutil.rmtree, self.home, True)
+        self.addCleanup(cake_home.let_go, self.home)  # geoip lets go of the database first: Windows keeps it otherwise
         environment = mock.patch.dict(os.environ, {"CAKE_HOME": self.home})
         environment.start()
         self.addCleanup(environment.stop)
@@ -86,6 +88,7 @@ class Convert(BuildCase):
         published = gzip.decompress(geo_fixtures.csv_gz(geo_fixtures.ROWS))
         self.assertEqual(about["csv_sha1"], hashlib.sha1(published).hexdigest())
 
+    @geo_fixtures.server_only
     def test_a_gap_and_the_addresses_after_the_last_range_have_no_place(self):
         self.convert([("192.0.2.0", "192.0.2.9", "NA", "US", "", ""), ("192.0.2.20", "192.0.2.29", "EU", "DE", "", "")])
         found = {address: (geoip.place(address) or {}).get("country") for address in
@@ -93,6 +96,7 @@ class Convert(BuildCase):
         self.assertEqual(found, {BELOW_TEST_NET_1: None, "192.0.2.5": "US", "192.0.2.15": None, "192.0.2.25": "DE",
                                  "192.0.2.30": None, "203.0.113.1": None})
 
+    @geo_fixtures.server_only
     def test_a_long_region_name_is_kept_whole(self):
         self.convert(geo_fixtures.single("192.0.2.10", "FR", "Provence-Alpes-Côte d'Azur", "Marseille"))
         self.assertEqual(geoip.place("192.0.2.10")["subdivision"], "Provence-Alpes-Côte d'Azur")
@@ -127,6 +131,7 @@ class Convert(BuildCase):
 
 
 class Download(BuildCase):
+    @geo_fixtures.server_only
     def test_this_months_file_is_used_once_it_is_published(self):
         fetch = Fetcher({"2026-11": geo_fixtures.csv_gz(geo_fixtures.ROWS)})
         self.assertEqual(geoip_build.download(self.root, fetch, geo_fixtures.NOW),
@@ -144,12 +149,14 @@ class Download(BuildCase):
         self.assertEqual(geoip_build.months(datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc)),
                          ["2027-01", "2026-12"])
 
+    @geo_fixtures.server_only
     def test_with_nothing_published_it_fails_and_the_database_in_use_stays(self):
         self.convert(geo_fixtures.single("192.0.2.10", "US"))
         with self.assertRaises(geoip_build.BuildError):
             geoip_build.download(self.root, Fetcher({}), geo_fixtures.NOW)
         self.assertEqual(geoip.place("192.0.2.10")["country"], "US")
 
+    @geo_fixtures.server_only
     def test_a_download_that_cannot_be_read_leaves_the_database_in_use_and_no_leftovers(self):
         self.convert(geo_fixtures.single("192.0.2.10", "US"))
         with self.assertRaises(geoip_build.BuildError):
@@ -162,6 +169,7 @@ class Download(BuildCase):
         self.assertEqual(geoip_build.download(self.root, fetch, geo_fixtures.NOW, have="2026-11"), {"current": "2026-11"})
         self.assertEqual(fetch.asked, [])
 
+    @geo_fixtures.server_only
     def test_a_new_month_replaces_the_old_database_whole(self):
         self.convert(geo_fixtures.single("192.0.2.10", "US"))
         fetch = Fetcher({"2026-11": geo_fixtures.csv_gz(geo_fixtures.single("192.0.2.10", "NZ"))})
@@ -190,18 +198,53 @@ class Download(BuildCase):
         self.assertEqual(os.stat(self.root).st_mode & 0o777, 0o755)
 
 
+class InUse(BuildCase):
+    """A new month is swapped in while geoip has the database in use, by the monthly update of serve and by `agentcake
+    lists update`: serve maps it for its lookups, and update() itself maps it to read its month first. Windows renames
+    no folder that holds a mapped file: there every update after the first failed (WinError 5), so Windows, which is no
+    server (INSTALL.md), never tries the swap."""
+
+    @geo_fixtures.server_only
+    def test_on_a_server_a_new_month_replaces_the_database_while_it_is_in_use(self):
+        config.save_user(**SERVER)
+        geo_fixtures.install(geoip.user_folder(), geo_fixtures.single("192.0.2.10", "US"), month="2026-10")
+        self.assertEqual(geoip.place("192.0.2.10")["country"], "US")  # in use, as in a running serve
+        fetch = Fetcher({"2026-11": geo_fixtures.csv_gz(geo_fixtures.single("192.0.2.10", "NZ"))})
+        self.assertEqual(geoip_build.update(fetch=fetch, now=geo_fixtures.NOW)["month"], "2026-11")
+        self.assertEqual(geoip.place("192.0.2.10")["country"], "NZ")
+        self.assertEqual([name for name in os.listdir(self.home) if name.startswith(".geo-")], [])
+
+    def test_on_windows_the_update_never_tries_the_swap(self):
+        """With the server's settings and a database an earlier version downloaded: nothing is asked for, and the
+        database stays as it was (on GitHub's Windows machines the swap failed with WinError 5 before)."""
+        config.save_user(**SERVER)
+        geo_fixtures.install(geoip.user_folder(), geo_fixtures.single("192.0.2.10", "US"), month="2026-10")
+        about = os.path.join(geoip.user_folder(), geoip.FILES["about"])
+        with open(about, "rb") as f:
+            before = f.read()
+        fetch = Fetcher({"2026-11": geo_fixtures.csv_gz(geo_fixtures.single("192.0.2.10", "NZ"))})
+        with mock.patch.object(geoip.paths, "windows", return_value=True):
+            self.assertEqual(geoip_build.update(fetch=fetch, now=geo_fixtures.NOW), {"skipped": "local"})
+        self.assertEqual(fetch.asked, [])
+        with open(about, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual([name for name in os.listdir(self.home) if name.startswith(".geo-")], [])
+
+
 class ListsUpdatePart(BuildCase):
     def test_on_this_computer_the_city_database_is_not_downloaded(self):
         fetch = Fetcher({"2026-11": geo_fixtures.csv_gz(geo_fixtures.ROWS)})
         self.assertEqual(geoip_build.update(fetch=fetch, now=geo_fixtures.NOW), {"skipped": "local"})
         self.assertEqual(fetch.asked, [])
 
+    @geo_fixtures.server_only
     def test_on_a_server_it_is_downloaded_into_cake_home(self):
         config.save_user(**SERVER)
         fetch = Fetcher({"2026-11": geo_fixtures.csv_gz(geo_fixtures.ROWS)})
         self.assertEqual(geoip_build.update(fetch=fetch, now=geo_fixtures.NOW)["month"], "2026-11")
         self.assertEqual(geoip.status()["folder"], geoip.paths.tilde(geoip.user_folder()))
 
+    @geo_fixtures.server_only
     def test_a_database_of_this_month_is_not_downloaded_again(self):
         config.save_user(**SERVER)
         geo_fixtures.install(geoip.user_folder())
@@ -222,6 +265,7 @@ class Commands(BuildCase):
         lists.reload()
         return code, out.getvalue(), err.getvalue()
 
+    @geo_fixtures.server_only
     def test_lists_update_on_a_server_downloads_the_city_database_too(self):
         config.save_user(**SERVER)
         with mock.patch.object(geoip_build, "http_fetch", return_value=any_month(geo_fixtures.csv_gz(geo_fixtures.ROWS))):
@@ -231,6 +275,7 @@ class Commands(BuildCase):
         self.assertEqual(said["places_update"]["month"], said["places"]["month"])
         self.assertEqual(said["places"]["folder"], geoip.paths.tilde(geoip.user_folder()))
 
+    @geo_fixtures.server_only
     def test_a_city_database_that_cannot_be_fetched_fails_the_command_and_says_so(self):
         config.save_user(**SERVER)
         with mock.patch.object(geoip_build, "http_fetch", return_value=unreachable):
@@ -245,6 +290,7 @@ class Commands(BuildCase):
             code, out, _ = self.command(cli.main, "lists", "update")
         self.assertEqual((code, json.loads(out)["places_update"], json.loads(out)["places"]), (0, {"skipped": "local"}, None))
 
+    @geo_fixtures.server_only
     def test_lists_names_the_city_database_in_use(self):
         geo_fixtures.install(self.root)
         code, out, _ = self.command(cli.main, "lists")

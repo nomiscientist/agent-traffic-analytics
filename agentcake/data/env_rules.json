@@ -745,7 +745,7 @@
       "evidence": "botscent registry/page.json, replayed on every benchmark sheet with 57 human control documents.",
       "sources": ["botscent:ua.page-declared-engine", "botscent:registry/page.json"],
       "botscent": ["ua.page-declared-engine"],
-      "collisions": "No person's browser declares the hosted engine. Forgeable like any declaration."
+      "collisions": "No person's browser declares the hosted engine. Forgeable like any declaration. A person can act in the hosted browser itself, through its Live View or a session opened from Cloudflare's dashboard (verdict.json mixed.person_can_act): with a long enough human run the session is Human + agent, whichever evidence names it, unless a hard automation or spoofing trace, or a forged signature, keeps it an Agent (verdict.py rule 4)."
     },
     {
       "id": "env.product.muse", "layer": "env", "kind": "product", "half": "page", "scope": "page", "strength": "hard", "enabled": true, "form": "cloud_browser",

@@ -22,7 +22,7 @@ from agentcake.detect.segment import SCRIPTED
 from agentcake.detect.shapes import is_measure, list_of, object_of
 
 INCREMENTAL = 3  # protocol: rrweb EventType.IncrementalSnapshot
-META = 4  # protocol: rrweb EventType.Meta
+META = 4  # protocol: rrweb EventType.Meta (width and height of the viewport at a full snapshot)
 MOUSE_MOVE = 1  # rrweb IncrementalSource.MouseMove
 MOUSE_INTERACTION = 2  # protocol: rrweb IncrementalSource.MouseInteraction
 SCROLL = 3  # protocol: rrweb IncrementalSource.Scroll
@@ -31,6 +31,23 @@ INPUT = 5  # protocol: rrweb IncrementalSource.Input
 TOUCH_MOVE = 6  # protocol: rrweb IncrementalSource.TouchMove
 DRAG = 12  # protocol: rrweb IncrementalSource.Drag
 POSITION_ROWS = {MOUSE_MOVE: "m", DRAG: "m", TOUCH_MOVE: "t"}
+# Of an incremental event of each source of the visitor's input and of the viewport's resizes, the fields of its data
+# its rows are made of: _incremental_rows reads no other (_read), so that what the judge keeps of a replay recorded
+# without raw input (input_or_meta) makes the rows its whole replay makes. Page content (snapshots, DOM mutations,
+# media) makes none. An input's text is read as its length (TextLength).
+READ = {**dict.fromkeys(POSITION_ROWS, ("positions",)), MOUSE_INTERACTION: ("type", "x", "y", "pointerType"),
+        SCROLL: ("x", "y", "id"), VIEWPORT_RESIZE: ("width", "height"), INPUT: ("text", "isChecked", "userTriggered")}
+INPUT_SOURCES = frozenset(READ)
+
+
+class TextLength(int):
+    """An input's text as its length, as the judge keeps it (_read). No JSON text parses to one, so a stored event's
+    own text is read as a length only when it is a string, as before 0.6.7, and a kept event is still a JSON value
+    (an int), which a tool can hash (the eval's content hash). Read back from JSON, a kept event is a stored event
+    again, whose number gives no length: the judge reads what it kept in memory only (evidence.py)."""
+    __slots__ = ()
+
+
 # rrweb MouseInteractions -> DOM event type. Focus, blur, touch-move-departed and touch-cancel are no input here.
 INTERACTION_TYPES = {
     0: "mouseup",  # rrweb MouseInteractions.MouseUp
@@ -63,6 +80,30 @@ ROW_FIELDS = {
 def events_from_rrweb(rrweb_events):
     """rrweb events -> events in the raw-event format, in time order, with epoch-ms times."""
     return events_from_rows(interaction_rows(rrweb_events))
+
+
+def is_viewport_size(event):
+    """Whether an rrweb event records the size of the viewport: a meta event or a viewport resize. Of a replay, the
+    environment reads only these (env_signals), and of a session's replay the judge keeps only these for it
+    (visit_batches.batches); without raw input, the behaviour layer reads its input too (input_or_meta)."""
+    resize = event.get("type") == INCREMENTAL and object_of(event.get("data")).get("source") == VIEWPORT_RESIZE
+    return event.get("type") == META or resize
+
+
+def input_or_meta(event):
+    """What interaction_rows reads of an rrweb event, as an event it makes the same rows of; None for one it makes none
+    of (page content: snapshots, DOM mutations, media): of a meta event its type, time and viewport size, of one of the
+    visitor's input (or a viewport resize) its type, time, source and the fields its rows are made of (_read). Of a
+    replay recorded without raw input, the judge keeps only these (evidence.py): all that the behaviour layer and the
+    active time (activity.py) read of it, in memory that grows with its input, not with what was typed."""
+    kind, data = event.get("type"), object_of(event.get("data"))
+    timed = {"timestamp": event["timestamp"]} if "timestamp" in event else {}
+    if kind == META:
+        return {"type": kind, **timed, "data": {"width": data.get("width"), "height": data.get("height")}}
+    source = _key(data.get("source"))
+    if kind != INCREMENTAL or source not in READ:
+        return None
+    return {"type": kind, **timed, "data": {"source": source, **_read(source, data)}}
 
 
 def interaction_rows(rrweb_events, t0=0):
@@ -99,23 +140,37 @@ def events_from_rows(rows):
 
 def _incremental_rows(t, data):
     source = _key(data.get("source"))
+    if source not in READ:
+        return []  # DOM mutations, media, canvas, fonts and the like: page content, not input
+    data = _read(source, data)
     if source in POSITION_ROWS:
-        places = [pos for pos in map(object_of, list_of(data.get("positions")))
-                  if is_measure(pos.get("x")) and is_measure(pos.get("y"))]  # a position without a place is no move
-        return [[t + _offset(pos.get("timeOffset")), POSITION_ROWS[source], round(pos["x"]), round(pos["y"]), None]
-                for pos in places]
+        return [[t + _offset(pos["timeOffset"]), POSITION_ROWS[source], round(pos["x"]), round(pos["y"]), None]
+                for pos in data["positions"]]
     if source == MOUSE_INTERACTION:
-        return [[t, "c", _key(data.get("type")), _coordinate(data, "x"), _coordinate(data, "y"), None,
-                 _key(data.get("pointerType"))]]
+        return [[t, "c", _key(data["type"]), _coordinate(data, "x"), _coordinate(data, "y"), None,
+                 _key(data["pointerType"])]]
     if source == SCROLL:
-        return [[t, "s", round(_measure(data.get("x"))), round(_measure(data.get("y"))), None, data.get("id")]]
+        return [[t, "s", round(_measure(data["x"])), round(_measure(data["y"])), None, data["id"]]]
     if source == VIEWPORT_RESIZE:
-        return [[t, "v", data.get("width"), data.get("height"), None]]
+        return [[t, "v", data["width"], data["height"], None]]
+    length = None if data["text"] is None else int(data["text"])
+    return [[t, "i", length, data["isChecked"], None, data["userTriggered"]]]  # INPUT
+
+
+def _read(source, data):
+    """Of an incremental event's data, the fields its rows are made of (READ), each None when it has none: of its
+    positions those with a place (a position without one is no move), each its place and time offset alone; an input's
+    text as its length (a TextLength: a string's, or the one kept already; none of anything else)."""
+    read = {name: data.get(name) for name in READ[source]}
+    if source in POSITION_ROWS:
+        read["positions"] = [{"x": pos["x"], "y": pos["y"], "timeOffset": pos.get("timeOffset")}
+                             for pos in map(object_of, list_of(read["positions"]))
+                             if is_measure(pos.get("x")) and is_measure(pos.get("y"))]
     if source == INPUT:
-        text = data.get("text")
-        return [[t, "i", len(text) if isinstance(text, str) else None, data.get("isChecked"), None,
-                 data.get("userTriggered")]]
-    return []  # DOM mutations, media, canvas, fonts and the like: page content, not input
+        text = read["text"]
+        kept = text if isinstance(text, TextLength) else None
+        read["text"] = TextLength(len(text)) if isinstance(text, str) else kept
+    return read
 
 
 def _coordinate(data, axis):

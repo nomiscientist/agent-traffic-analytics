@@ -273,7 +273,8 @@ class ServerMode(EvidenceCase):
 
     def test_an_address_the_check_finds_to_be_a_cdns_is_not_used(self):
         """The front door gave Cloudflare's address for every visitor (an orange-cloud DNS record). Once enough
-        of the latest sessions came from it, a session is judged as if it had no address."""
+        of the latest sessions came from it, a session is judged as if it had no address. On Windows, which is no
+        server, the address is checked all the same, with no country (geoip.server_system)."""
         cdn, enough = first_address("cloudflare"), load("data/verdict.json")["address_check"]["sessions"]
         geo_fixtures.install(geoip.user_folder(), geo_fixtures.single(cdn, "US"))  # its country comes from the city database
         sessions = [f"{n:032x}" for n in range(enough)]
@@ -286,7 +287,8 @@ class ServerMode(EvidenceCase):
         self.assertNotIn("env.cloud.datacenter-ip", [hit.rule for hit in last["env"].hits])
         first, _, _ = self.evidence(sessions[0])
         self.assertEqual(first["address_check"], {"sessions": 1, "cdn": 1, "misconfigured": False}, "too few yet")
-        self.assertEqual((first["network"]["cdn"], first["weak"]["country"]), ("Cloudflare", "US"))
+        self.assertEqual((first["network"]["cdn"], first["weak"]["country"]),
+                         ("Cloudflare", "US" if geoip.server_system() else None))
         self.assertIn("env.cloud.datacenter-ip", [hit.rule for hit in first["env"].hits])
 
     def test_the_header_order_is_not_read_on_a_server(self):

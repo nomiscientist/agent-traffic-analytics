@@ -13,21 +13,36 @@ database needs no account.
         cache, attribute or log holds it.
     sees_addresses(c) -> bool     whether this AgentCake gets visitor addresses at all: the public listener with
                                   trust_lb (netfacts.client_address); on this computer every visit is 127.0.0.1
+    looks_up_places(c) -> bool    whether it looks the visitors' places up in a city database: it sees addresses, on a
+                                  server system. What follows from the database goes by it: its update (geoip_build,
+                                  updates.py), doctor's City database line and its updates line, the settings'
+                                  city_database and source();
+                                  the address check (address_check.py) goes by sees_addresses, as it needs no database
+    server_system() -> bool       whether this system can be a server: not Windows (INSTALL.md: servers run Linux),
+                                  where the update could not swap a new month in while the database is open (Windows
+                                  renames no folder that holds a mapped file). A Windows install never downloads, swaps
+                                  in or looks up a city database, whatever its settings say: not even one that an
+                                  earlier version downloaded is opened
     source(c) -> NONE | MISSING | DATABASE   where the dashboard's places come from (api/web.py)
     status(today=None) -> {month, months_old, stale, built_at, folder} of the database in use, or None
     user_folder()                 <CAKE_HOME>/geo: where the updates and `agentcake lists update` put it
 
 Each lookup is a binary search over fixed-length records read through mmap: a few pages of the files, never the
 files whole, so the database costs a 600 MB process no Python objects. A database that an update replaced is noticed
-at the next lookup by its about.json (inode, size, time), so no restart is needed. Nothing here opens a connection.
+at the next lookup by its about.json (inode, size, time), so no restart is needed. A database whose files do not fit
+together is not opened again until another is swapped in; one this computer could not open (too many open files, no
+memory to map, no permission yet) is tried again after failure_wait's wait, longer while it keeps failing. Nothing here
+opens a connection.
 """
 import datetime
 import ipaddress
 import json
 import mmap
 import os
+import threading
+from collections import namedtuple
 
-from agentcake import paths
+from agentcake import failure_wait, paths
 from agentcake.datafiles import load
 
 SETTINGS = load("data/geo.json")
@@ -128,7 +143,11 @@ def user_folder():
     return os.path.join(paths.home(), SETTINGS["folder"]["user_dir"])
 
 
-_OPENED = {}  # folder -> (its about.json's (inode, size, time), its Database or the error that stopped it)
+# what was found in a folder: its about.json's (inode, size, time), its Database or the error that stopped it, and for
+# an error this computer had, when it is tried again and the wait before it (failure_wait.after()), else None and None
+_Opened = namedtuple("_Opened", "state found again_at wait")
+_OPENED = {}  # folder -> _Opened
+_OPENING = threading.Lock()  # one lookup opens a database at a time
 
 
 def _signature(folder):
@@ -141,23 +160,41 @@ def _signature(folder):
 
 
 def _opened(folder):
-    """The Database of a folder, or the error that stops it, or None for a folder without one; opened again only
-    when its about.json changed (a new database was swapped in). One swapped in while its files were being opened is
-    not used, since they may come from both databases; the next lookup opens the new one."""
+    """The Database of a folder, or the error that stops it, or None for a folder without one or on a system that is no
+    server (server_system()); opened again when its about.json changed (a new database was swapped in), or after an
+    error this computer had once its wait is over (failure_wait): files that do not fit together would only fail again.
+    One lookup opens it at a time: another one waits for a new database, and answers with the error while the same one
+    is tried again, so that a try failing a moment after another opened it cannot put the error back. One swapped in
+    while its files were being opened is not used, since they may come from both databases; the next lookup opens the
+    new one."""
+    if not server_system():
+        return None
     signature = _signature(folder)
     if signature is None:
         _OPENED.pop(folder, None)
         return None
     kept = _OPENED.get(folder)
-    if kept is None or kept[0] != signature:
+    if not failure_wait.due(kept, signature):
+        return kept.found
+    if not _OPENING.acquire(blocking=kept is None or kept.state != signature):
+        return kept.found  # another lookup is trying it again
+    try:
+        kept = _OPENED.get(folder)  # as the lookup before this one left it
+        if not failure_wait.due(kept, signature):
+            return kept.found
+        same, now, wait = kept is not None and kept.state == signature, failure_wait.clock(), None
         try:
             opened = Database(folder)
-        except (DatabaseError, OSError, KeyError, TypeError, ValueError) as error:
-            opened = DatabaseError(f"{folder}: {error}")
+        except (DatabaseError, OSError, MemoryError, KeyError, TypeError, ValueError) as error:
+            opened = DatabaseError(f"{folder}: {str(error) or repr(error)}")
+            if failure_wait.this_computers(error):  # too many open files, no memory to map, no permission yet
+                wait = failure_wait.after(kept.wait if same else None)
         if _signature(folder) != signature:
             return None
-        kept = _OPENED[folder] = (signature, opened)
-    return kept[1]
+        kept = _OPENED[folder] = _Opened(signature, opened, None if wait is None else now + wait, wait)
+        return kept.found
+    finally:
+        _OPENING.release()
 
 
 def database():
@@ -186,8 +223,16 @@ def sees_addresses(c):
     return bool(c.get("public_listen") and c.get("trust_lb"))
 
 
+def looks_up_places(c):
+    return sees_addresses(c) and server_system()
+
+
+def server_system():
+    return not paths.windows()
+
+
 def source(c):
-    if not sees_addresses(c):
+    if not looks_up_places(c):
         return NONE
     return DATABASE if database() else MISSING
 

@@ -1,8 +1,9 @@
-# Caddy in front of AgentCake, on AgentCake's own subdomain: the default way to see the visitors of a public website
-# (SERVER.md). docker-compose.yml runs it next to AgentCake; without Docker, the caddy package's /etc/caddy/Caddyfile
-# imports it as /etc/caddy/agentcake.caddyfile: on its first line, since the global options below must be a
-# Caddyfile's first block, or after the server's own global options, which then take the servers block below
-# (SERVER.md says how). Put the name your DNS record points at this server in place of cake.example.com below.
+# AgentCake's site in Caddy, on AgentCake's own subdomain: the default way to see the visitors of a public website
+# (SERVER.md). It holds sites only, and no global options, which would apply to every site of the Caddy. With Docker,
+# docker-compose.yml mounts it as /etc/caddy/agentcake.caddyfile, which deploy/compose.caddyfile imports after the
+# global options of AgentCake's own Caddy. Without Docker, your /etc/caddy/Caddyfile imports it under the same name,
+# after your own sites, and nothing in it changes how Caddy serves them. Put the name your DNS record points at this
+# server in place of cake.example.com below.
 #
 # Caddy gets the HTTPS certificate for that name from Let's Encrypt, and renews it, once the name's A (and AAAA)
 # record points here and ports 80 and 443 are open. It passes only the page script and collect on to AgentCake's
@@ -11,41 +12,46 @@
 #
 # AgentCake, with trust_lb on, believes the three X-Cake headers it receives. Caddy sets two of them, the visitor's
 # address and the HTTP version, and removes the third, X-Cake-JA4, so that a visitor cannot write it: Caddy computes
-# no TLS fingerprint, so AgentCake gets none.
+# no TLS fingerprint, so AgentCake gets none. A request from Cloudflare's proxy (a DNS record set to Proxied, the
+# orange cloud) names the visitor in CF-Connecting-IP, which this site reads for a request from Cloudflare's published
+# ranges only (@cloudflare). Any other request is named by {client_ip}: the address it came from, or what your own
+# global trusted_proxies make of it.
 #
-# Over HTTP/1.1 and HTTP/2, a client that takes more than a minute to send a request's headers, or its body, is cut
-# off, and a connection that waits idle for the next request is closed after 5 minutes: one that sends a byte now and
-# then (slowloris) holds no connection here. A cake.js upload is at most 50 KB, which a minute's read_body allows under
-# 1 KB a second; read_header's minute is Caddy's own default, as idle's 5 minutes is. Caddy's HTTP/3 is not Go's own,
-# and Caddy's documentation says some features may be limited there (the servers option protocols), so these limits
-# are not counted on over HTTP/3. Whatever protocol Caddy speaks, AgentCake drops a slow request itself (header_s,
-# body_idle_s and body_min_rate_bytes_per_s in its data/listener.json).
+# Caddy reads each request's body whole, up to 1 MB (AgentCake's largest, public_max_body_bytes), before it passes the
+# request on (request_buffers): AgentCake answers each connection in a thread of its own, and at most 64 at once, so a
+# client that sends its body slowly holds a connection to Caddy and none of AgentCake's. If you raise
+# public_max_body_bytes, raise each request_buffers line with it. Caddy keeps each body in its memory while it reads
+# it, up to 1 MB. Caddy 2.11.6 and newer close an upload that sends nothing for a minute, over HTTP/1.1, HTTP/2 and
+# HTTP/3 alike. Compose's Caddy also closes one that takes more than a minute in all (read_body,
+# deploy/compose.caddyfile); your own Caddy does so only if its global options say so (SERVER.md). AgentCake drops a
+# slow request itself too (header_s, body_idle_s, body_min_rate_bytes_per_s and body_most_s in its data/listener.json).
 #
-# Written from Caddy's documentation (Apache-2.0): reverse_proxy and header_up, the servers options trusted_proxies,
-# client_ip_headers and timeouts, and the {client_ip} placeholder.
-{
-	servers {
-		timeouts {
-			read_header 1m
-			read_body 1m
-			idle 5m
-		}
-		# A request from Cloudflare's proxy (a DNS record set to Proxied, the orange cloud) names the visitor in
-		# CF-Connecting-IP; any other request comes from the visitor itself. These are the ranges Cloudflare publishes,
-		# written from AgentCake's bundled lists by `python3 -I tools/release.py refresh`: do not edit them by hand.
-		trusted_proxies static 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 104.16.0.0/13 104.24.0.0/14 108.162.192.0/18 131.0.72.0/22 141.101.64.0/18 162.158.0.0/15 172.64.0.0/13 173.245.48.0/20 188.114.96.0/20 190.93.240.0/20 197.234.240.0/22 198.41.128.0/17 2400:cb00::/32 2405:8100::/32 2405:b500::/32 2606:4700::/32 2803:f800::/32 2a06:98c0::/29 2c0f:f248::/32
-		trusted_proxies_strict
-		client_ip_headers CF-Connecting-IP
-	}
-}
-
+# Written from Caddy's documentation (Apache-2.0): reverse_proxy, header_up and request_buffers, handle, the remote_ip
+# and header matchers, and the {client_ip} and {http.request.header.*} placeholders.
 cake.example.com {
 	@agentcake path /cake/cake.js /cake/collect
+	# Cloudflare's published ranges, written from AgentCake's bundled lists by `python3 -I tools/release.py refresh`: do
+	# not edit them by hand.
+	@cloudflare {
+		remote_ip 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 104.16.0.0/13 104.24.0.0/14 108.162.192.0/18 131.0.72.0/22 141.101.64.0/18 162.158.0.0/15 172.64.0.0/13 173.245.48.0/20 188.114.96.0/20 190.93.240.0/20 197.234.240.0/22 198.41.128.0/17 2400:cb00::/32 2405:8100::/32 2405:b500::/32 2606:4700::/32 2803:f800::/32 2a06:98c0::/29 2c0f:f248::/32
+		header CF-Connecting-IP *
+	}
 	handle @agentcake {
-		reverse_proxy 127.0.0.1:8080 {
-			header_up X-Cake-Client-IP {client_ip}
-			header_up X-Cake-Proto {http.request.proto}
-			header_up -X-Cake-JA4
+		handle @cloudflare {
+			reverse_proxy 127.0.0.1:8080 {
+				header_up X-Cake-Client-IP {http.request.header.CF-Connecting-IP}
+				header_up X-Cake-Proto {http.request.proto}
+				header_up -X-Cake-JA4
+				request_buffers 1MB
+			}
+		}
+		handle {
+			reverse_proxy 127.0.0.1:8080 {
+				header_up X-Cake-Client-IP {client_ip}
+				header_up X-Cake-Proto {http.request.proto}
+				header_up -X-Cake-JA4
+				request_buffers 1MB
+			}
 		}
 	}
 	handle {
@@ -60,10 +66,13 @@ cake.example.com {
 # Caddy then gets its certificate, sends http to https, and passes the name on to AgentCake's dashboard listener (the
 # settings dashboard_listen 127.0.0.1:7879 and dashboard_url https://agentcake.<your domain>), whose every answer but
 # its pages and its login needs the dashboard password. Caddy passes the Host header on as the browser sent it, which
-# the listener checks, and writes the visitor's address into X-Cake-Client-IP, which it counts wrong passwords by. The
-# listener adds its own security headers.
+# the listener checks, and writes the address the request came from into X-Cake-Client-IP, which it counts failed
+# logins by. That is why the name's DNS record stays DNS only (SERVER.md): behind Cloudflare's proxy, that address
+# would be Cloudflare's, and Cloudflare could read the dashboard and its password. The listener adds its own security
+# headers.
 #dashboard agentcake.example.com {
 #dashboard 	reverse_proxy 127.0.0.1:7879 {
 #dashboard 		header_up X-Cake-Client-IP {client_ip}
+#dashboard 		request_buffers 1MB
 #dashboard 	}
 #dashboard }

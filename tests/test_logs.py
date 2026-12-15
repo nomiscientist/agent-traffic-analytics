@@ -28,6 +28,7 @@ from agentcake.datafiles import load  # noqa: E402
 from agentcake.units import MS_PER_S  # noqa: E402
 from cake_server import SITE_KEY, CakeServer, free_port, http, run_cli, stored_files  # noqa: E402
 from log_samples import LINE_WRITERS, SITE_HOST, USER_AGENTS, Truth  # noqa: E402
+import temp_folders  # noqa: E402
 
 LB = netfacts.lb_headers()
 VISITORS = (("192.0.2.61", USER_AGENTS[0]), ("198.51.100.62", USER_AGENTS[2]), ("203.0.113.63", USER_AGENTS[4]))
@@ -73,8 +74,10 @@ def write_log(folder, name, truths, writer="nginx-agentcake-2"):
 class ImportCommand(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = CakeServer(trust_lb=True)
         cls.logs_dir = tempfile.mkdtemp(prefix="agentcake-logs-")  # the web server's, outside CAKE_HOME
+        cls.addClassCleanup(temp_folders.delete, cls.logs_dir)
+        cls.server = CakeServer(trust_lb=True)
+        cls.addClassCleanup(cls.server.remove)  # cleanups run last added first: the server stops before its logs go
         truths = []
         for number, (ip, ua) in enumerate(VISITORS):
             opened = visit(cls.server, number, ip, ua)
@@ -87,11 +90,6 @@ class ImportCommand(unittest.TestCase):
         cls.addresses = {truth.ip for truth in truths}
         cls.log = write_log(cls.logs_dir, "agentcake.log", truths)
         cls.done = run_cli(cls.server.env, "logs", "import", cls.log)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.remove()
-        shutil.rmtree(cls.logs_dir, ignore_errors=True)
 
     def log_rows(self):
         con = self.server.database()
@@ -333,15 +331,12 @@ class MissingHeaders(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.server = CakeServer(trust_lb=True)
         cls.folder = tempfile.mkdtemp(prefix="agentcake-logs-combined-")
+        cls.addClassCleanup(temp_folders.delete, cls.folder)
+        cls.server = CakeServer(trust_lb=True)
+        cls.addClassCleanup(cls.server.remove)  # cleanups run last added first: the server stops before its log goes
         path = write_log(cls.folder, "access.log", [page(now_ms(), *VISITORS[0])], writer="nginx-combined")
         cls.done = run_cli(cls.server.env, "logs", "import", path)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.remove()
-        shutil.rmtree(cls.folder, ignore_errors=True)
 
     def test_the_import_names_what_the_format_lacks(self):
         self.assertEqual(self.done.returncode, 0, self.done.stdout + self.done.stderr)

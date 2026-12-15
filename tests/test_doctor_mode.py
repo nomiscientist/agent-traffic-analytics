@@ -39,7 +39,7 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, HERE]
 import cake_home  # noqa: E402
 import test_paths  # noqa: E402  (its .pyz, built the way a release's is)
-from agentcake import config, doctor, doctor_mode, doctor_public, paths, wording  # noqa: E402
+from agentcake import config, doctor, doctor_mode, doctor_public, geoip, paths, wording  # noqa: E402
 from cake_server import free_port  # noqa: E402
 from doctor_public_fixtures import FakeNet  # noqa: E402
 
@@ -162,6 +162,49 @@ class AListenerCopiedFromAServer(Printed):
             self.assertEqual(len(infos), 1, lines)
             self.assertEqual(COMMANDS.search(infos[0]).groups()[1], f"{paths.launcher()} {LISTEN_FIX_WINDOWS}")
         self.assertEqual(config.coerce("public_listen", " "), "")
+
+
+class OnWindows(Printed):
+    """Windows is no server (INSTALL.md): a public listener there, with or without trust_lb, is a WARN, first of the
+    server mode's lines, that says so, that visitor locations are off and that a server runs Linux, as INSTALL.md says,
+    in at most 5 sentences and 54 words, as every line of doctor's (tests/test_doctor_line_length.py). A system that is
+    no server is stood in (geoip.server_system) where doctor runs whole, so that the rest of it runs as on this one."""
+
+    def line(self):
+        return wording.text("doctor_line", verdict=wording.text("doctor_warn"),
+                            check=wording.text("doctor_mode_server"), info=wording.text("doctor_mode_windows_server"))
+
+    def printed_on(self, server_system, **settings):
+        with mock.patch.object(geoip, "server_system", lambda: server_system):
+            return self.printed(**settings)
+
+    def test_a_public_listener_is_told_that_its_system_is_no_server(self):
+        for trust_lb in (True, False):
+            with self.subTest(trust_lb=trust_lb):
+                printed = self.printed_on(False, public_listen=f"0.0.0.0:{free_port()}", path_prefix="/cake",
+                                          trust_lb=trust_lb)
+                self.assertEqual([line for line in printed.splitlines() if line == self.line()], [self.line()],
+                                 printed)
+
+    def test_the_line_names_windows_linux_and_the_guide_in_at_most_5_sentences_and_54_words(self):
+        info = wording.text("doctor_mode_windows_server")
+        for words in ("Windows", "Linux", f"{wording.product()['source']}/INSTALL.md"):
+            self.assertIn(words, info)
+        self.assertLessEqual(len(re.findall(r"\.(?:\s|$)", info)), 5, info)
+        self.assertLessEqual(len(info.split()), 54, info)
+
+    def test_windows_is_the_system_that_is_no_server(self):
+        config.save_user(public_listen=f"0.0.0.0:{free_port()}", path_prefix="/cake")
+        for windows in (True, False):
+            with self.subTest(windows=windows), mock.patch.object(paths, "windows", lambda: windows):
+                lines = doctor_mode.mode_checks(config.load_cfg())
+                self.assertEqual(lines[:1] == [(wording.text("doctor_mode_server"), doctor_mode.WARN,
+                                                wording.text("doctor_mode_windows_server"))], windows, lines)
+
+    def test_this_computer_alone_and_a_server_system_have_no_such_line(self):
+        self.assertNotIn(self.line(), self.printed_on(False, public_listen="", path_prefix="/cake"))
+        self.assertNotIn(self.line(), self.printed_on(True, public_listen=f"0.0.0.0:{free_port()}",
+                                                      path_prefix="/cake", trust_lb=True))
 
 
 class TheCommandItPrints(test_paths.Scratch):

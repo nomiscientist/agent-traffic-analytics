@@ -15,12 +15,15 @@ the specification and tests/test_verdict.py pins it rule by rule (the browser na
  3  Bot: a listed program that is not an agent, its name not impersonated, is a Bot (verified or self-reported
     only) and the behaviour model is not run. Guessed patterns never make a Bot.
  4  Environment: hard automation and spoofing traces are not overturned by behaviour: an Agent, never Mixed, in its
-    name's row (attribute.py), else the Automated browser row. Any other hard trace (a product rule, an extension acting
-    on the page) says an agent is here, like a signature: a human may take over; a rule naming a browser people also use
-    by hand only names it. Soft traces count only with company: another trace that is not weak (a family of rules is
-    one kind and needs a trace of another: verdict_soft.py), or the behaviour model judging an agent; alone, human
-    behaviour gives Human and anything else Not sure. Weak traces only go in reasons, or name an agent found otherwise.
-    Rule 9 still shows such an Agent as a Human when its chances, the behaviour layer's included, lean to a person.
+    name's row (attribute.py), else the Automated browser row; so is a tool anyone runs that the session declares when
+    nothing else names it, unless a person can act in its browser too (verdict.json "mixed" "person_can_act": Cloudflare
+    Browser Run's Live View): then it names the agent, as its rule or its signature would (attribute.strong_name). Any
+    other hard trace (a product rule, an extension acting on the page) says an agent is here, like a signature: a human
+    may take over; a rule naming a browser people also use by hand only names it. Soft traces count only with company:
+    another trace that is not weak (a family of rules is one kind and needs a trace of another: verdict_soft.py), or the
+    behaviour model judging an agent; alone, human behaviour gives Human and anything else Not sure. Weak traces only go
+    in reasons, or name an agent found otherwise. Rule 9 still shows such an Agent as a Human when its chances, the
+    behaviour layer's included, lean to a person.
  5  Behaviour (the behaviour model through behavior.py): with agent evidence (a name, a signature, a trace), a long
     enough human run (verdict.json "mixed") makes the session Mixed, whatever the agent did there (a page whose agent
     took no action of its own says the agent was in the browser: api/session.py); a name in "mixed" "handoff_only" (its
@@ -247,7 +250,7 @@ class _Case:
         self.counted, seen = verdict_soft.weighed(self.soft, self.overruling + self.present, says_agent, self.settings)
         traces, self.neutral = self.present + self.counted, self.browsers + seen  # a soft trace needs company
         self.traces = traces + self.browsers + self.namers  # what names the agent: a browser's rule, a name-only trace
-        named = attribute.strong_name(identity, self.present, self.lists)
+        named = attribute.strong_name(identity, self.present, self.lists, self.settings["mixed"])
         if self.overruling or identity.status == IMPERSONATION or (identity.generic and not named):
             return self._automated(named)
         if named or identity.infrastructure or traces:
@@ -269,10 +272,7 @@ class _Case:
 
     def _automated(self, named):
         """Rule 4's hard automation, an impersonated name or a tool anyone runs: no behaviour rule overturns it."""
-        evidence = attribute.class_evidence(self.identity)  # a browser's own name (Antigravity's) is none
-        kinds = evidence + ["hard_env"] * bool(self.overruling)
-        if self.identity.generic and not evidence:
-            kinds.append("declared")
+        kinds = attribute.class_evidence(self.identity) + ["hard_env"] * bool(self.overruling)  # a browser's name: none
         row = attribute.row_of(named, self.identity, self.browsers, self.lists) or AUTOMATED_ROW
         if self.verdict == HUMAN:  # only the model's own conclusion is "judged the session human"
             self.reasons.append(reason("behavior.overruled"))

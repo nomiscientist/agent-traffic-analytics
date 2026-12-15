@@ -100,7 +100,8 @@ class NextJsRows(unittest.TestCase):
 class CloudflareProxy(unittest.TestCase):
     def test_a_proxied_record_works_with_the_shipped_caddyfile_and_doctor_only_warns(self):
         """What makes DNS only a recommendation: behind Cloudflare, Caddy reads the visitor's address."""
-        self.assertRegex(caddyfile()["global"], r"client_ip_headers[^\n]*\bCF-Connecting-IP\b")
+        visitor = caddyfile()["cloudflare_headers"]["X-Cake-Client-IP"]
+        self.assertEqual(visitor, "{http.request.header.CF-Connecting-IP}")
         net = FakeNet(None, {PROXIED_HOST: cdn_addresses(1)}, {})
         line = doctor_public.dns_check(net, PROXIED_HOST, HTTPS_PORT, {"host": PROXIED_HOST, "prefix": PREFIX})[0]
         self.assertEqual(line[1], doctor_lines.WARN)

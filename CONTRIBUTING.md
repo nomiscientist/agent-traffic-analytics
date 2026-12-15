@@ -19,7 +19,7 @@ You need Python 3.11 or newer and Node 24 (`web/.nvmrc`). Build the local pages 
 
 ```sh
 cd web
-npm ci
+npm ci --ignore-scripts
 npm run build
 cd ..
 bin/agentcake start
@@ -62,7 +62,7 @@ data. The browser tests run when `web/node_modules/playwright-core` is there (or
 copy), and say why they are skipped otherwise. For a change to the local pages, also run, in `web/`:
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run check:ui
 npm run build
 npm run visual
@@ -94,3 +94,8 @@ npm test
   or the documents.
 - **For rule or model changes**, include `agentcake eval` results from before and after the change. Your change must not
   misclassify more humans as agents.
+- **Remember a result only while nothing later can change it.** A cache or a value stored once keeps a success only
+  when no later evidence can outrank it, as Envoy's jwt_authn caches only the tokens that verified. A failure of the
+  data waits until that data changes; a failure of the computer (too many open files, no memory, a busy database) is
+  tried again after a wait that grows and never passes 5 minutes, as RFC 9520 section 3.2 says for DNS
+  (`agentcake/failure_wait.py`).

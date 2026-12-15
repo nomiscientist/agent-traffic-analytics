@@ -21,6 +21,7 @@ holds (a module it imports) is let go, however many pages come one after another
     turn()          store.in_turn: this thread makes a loop's item, in turn (a context)
     region(lock)    judging.rejudge: the part of the item that may pause (a context); lock: store.LOCK
     arm()           store.Lock.serving: a GET begins
+    paused()        judge_stops.stopping: whether the judgement gives way to a page now
 """
 import contextlib
 import sys
@@ -41,6 +42,12 @@ _region = None  # (thread, lock) while that item is in a part that may pause
 _left_s = 0.0  # how long that part may still pause, in all
 _armed = False  # whether the events are on
 _paused = False  # whether the judging thread waits in give_way now: a GET that begins meanwhile arms nothing
+
+
+def paused():
+    """Whether the judging thread gives way to a page now (judge_stops.stopping: it is not what keeps the listeners
+    from answering)."""
+    return _paused
 
 
 def pause_max_s():

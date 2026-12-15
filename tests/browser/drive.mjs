@@ -8,16 +8,19 @@
 //
 // Scenarios, each run in a new browser context (a new visit):
 //   direct     Playwright's own clicks and fills, as a script would do it
-//   humanlike  curved mouse paths with jitter, pauses, wheel scrolling, typing key by key
+//   humanlike  curved mouse paths with jitter, pauses, wheel scrolling, typing key by key (humanlike.mjs)
 //   bounce     24 pages, each left 0.3–0.8 s after it opened
 //   bounce-slow  the same walk with the pages' CPU SLOW_THROTTLE times slower (Chromium's CPU throttling), as on a
 //              slow machine: no page lives long enough for cake.js to finish its after-load detectors
+//   late-scroll  the humanlike walk on pages showing each wheel's scrolling late, as on a slow machine, whose checkout
+//              moves its content down once while the pointer is on its way (humanlike.mjs)
 //   timing     the same pages with and without cake.js, to measure what cake.js adds (writes timing.json)
 //   hidden     types --canary into an ordinary field and one the site owner hides (pages/hidden.html)
 //   privacy    types --canary (a made-up string) and the test card number into every kind of field, then checks out
 //   consent_…  the consent cases on a page with a consent bar, and refusals while uploads are under way (consent.mjs)
 // Writes <out>/<scenario>-<run>.json: the pages in the order they opened and every click (with the page it was on and
-// whether its target is inside an element cake.js must not record, which the replay therefore does not show).
+// whether its target is inside an element cake.js must not record, which the replay therefore does not show; for the
+// humanlike visitor also how many times it aimed and whether its press came down on the target).
 // playwright-core comes from CAKE_PLAYWRIGHT or web/node_modules/playwright-core, Chromium from CAKE_CHROME or the
 // local Playwright cache (chromium.mjs, as web/scripts/shots.mjs does). Only made-up details are typed.
 // CAKE_CPU_THROTTLE=<n> runs the scenarios' pages n times slower (Chromium's CPU throttling, as in DevTools): a loaded
@@ -29,6 +32,7 @@ import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
 import { CONSENT_PREPARE, consentScenarios } from './consent.mjs'
 import { executablePath } from './chromium.mjs'
+import { aim, enter, humanType, lateScrolls, press, slowPages } from './humanlike.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repo = path.resolve(here, '..', '..')
@@ -78,7 +82,9 @@ function track(page, log) {
 
 async function noteClick(log, locator, selector) {
   const isBlocked = blocked ? await locator.evaluate((el, sel) => !!el.closest(sel), blocked) : false
-  log.clicks.push({ page: log.pages.length, selector, blocked: isBlocked })
+  const click = { page: log.pages.length, selector, blocked: isBlocked }
+  log.clicks.push(click)
+  return click
 }
 
 async function settled(page) {
@@ -108,58 +114,45 @@ async function shopDirect(page, log) {
   await page.selectOption('#country', 'Other')
   await directClick(page, log, '#agree')
   await directClick(page, log, '#place')
-  await page.waitForURL('**/demo/done')
+  await placed(page)
   await records.until(null, VISIT_KINDS)
 }
 
+// The shop's done page, which the order button opens once every field of the checkout is filled and its box ticked. If
+// it has not loaded in time, the error says where the page is and what the checkout's error line says: what was
+// missing; or nothing, when no check failed: the button was not pressed, or the page it opened was slow to come.
+async function placed(page) {
+  try {
+    await page.waitForURL('**/demo/done')
+  } catch (error) {
+    const said = await page.evaluate(() => document.getElementById('err')?.textContent).catch(() => undefined)
+    const line = said === undefined ? 'none' : JSON.stringify(said)
+    throw new Error(`/demo/done did not load in time: the page is ${page.url()}, the checkout's error line ${line}`,
+      { cause: error })
+  }
+}
+
 // ---------------------------------------------------------------- humanlike: curved paths, pauses, wheel, keys
-let mouse = { x: 0, y: 0 }
-
-async function moveTo(page, x, y) {
-  const steps = Math.round(between(18, 40))
-  const bend = { x: between(-120, 120), y: between(-80, 80) }
-  const start = { ...mouse }
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps
-    const ease = t * t * (3 - 2 * t)
-    const cx = (start.x + x) / 2 + bend.x
-    const cy = (start.y + y) / 2 + bend.y
-    const px = (1 - ease) ** 2 * start.x + 2 * (1 - ease) * ease * cx + ease ** 2 * x + between(-1.5, 1.5)
-    const py = (1 - ease) ** 2 * start.y + 2 * (1 - ease) * ease * cy + ease ** 2 * y + between(-1.5, 1.5)
-    await page.mouse.move(px, py)
-    await sleep(between(6, 22))
-  }
-  await page.mouse.move(x, y)
-  mouse = { x, y }
-}
-
-async function wheelIntoView(page, locator) {
-  for (let i = 0; i < 30; i++) {
-    const box = await locator.boundingBox()
-    if (box && box.y > 40 && box.y + box.height < VIEWPORT.height - 40) return box
-    await page.mouse.wheel(0, box && box.y < 40 ? -between(90, 140) : between(90, 140))
-    await sleep(between(60, 160))
-  }
-  return locator.boundingBox()
-}
-
-async function humanClick(page, log, selector) {
+// opens: the page (path and query) the click opens, if it opens one. The walk waits until that page has loaded: one
+// that came later would replace the page the next click aims on while the visitor's scripts run in it.
+async function humanClick(page, log, selector, opens) {
   const locator = page.locator(selector).first()
-  const box = await wheelIntoView(page, locator)
-  await moveTo(page, box.x + box.width * between(0.25, 0.75), box.y + box.height * between(0.3, 0.7))
-  await sleep(between(150, 600))
-  await noteClick(log, locator, selector)
-  await page.mouse.down()
-  await sleep(between(60, 140))
-  await page.mouse.up()
-  await settled(page)
+  const aims = await aim(page, locator, selector)
+  const click = await noteClick(log, locator, selector)
+  click.aims = aims
+  click.hit = await press(page, locator)
+  if (opens) await opened(page, selector, opens, click.hit)
+  else await settled(page)
   await sleep(between(300, 900))
 }
 
-async function humanType(page, text) {
-  for (const ch of text) {
-    await page.keyboard.type(ch)
-    await sleep(between(50, 170))
+async function opened(page, selector, opens, hit) {
+  try {
+    await page.waitForURL((url) => url.pathname + url.search === opens)
+  } catch (error) {
+    const press = hit ? 'on it' : 'beside it'
+    throw new Error(`${selector} did not open ${opens}: the page is ${page.url()}, the press came down ${press}`,
+      { cause: error })
   }
 }
 
@@ -197,19 +190,19 @@ function watchRecords(page) {
 
 async function shopHumanlike(page, log) {
   const records = watchRecords(page)
-  mouse = { x: between(200, 900), y: between(100, 600) }
+  enter()
   await page.goto(base + '/demo')
   await sleep(between(600, 1200))
   await humanClick(page, log, '#q')
   await humanType(page, 'classic')
-  await humanClick(page, log, '.search button[type=submit]')
-  await humanClick(page, log, '.card h3 a[href$="id=classic-tee"]')
+  await humanClick(page, log, '.search button[type=submit]', '/demo?q=classic')
+  await humanClick(page, log, '.card h3 a[href$="id=classic-tee"]', '/demo/product?id=classic-tee')
   await humanClick(page, log, 'label:has(input[value="Blue"])')
   await humanClick(page, log, '#size')
   await page.selectOption('#size', 'M')
   await humanClick(page, log, '#add')
-  await humanClick(page, log, '.cartlink')
-  await humanClick(page, log, '#checkout')
+  await humanClick(page, log, '.cartlink', '/demo/cart')
+  await humanClick(page, log, '#checkout', '/demo/checkout')
   for (const [field, value] of Object.entries(CHECKOUT)) {
     await humanClick(page, log, '#' + field)
     await humanType(page, value)
@@ -217,8 +210,15 @@ async function shopHumanlike(page, log) {
   await page.selectOption('#country', 'Other')
   await humanClick(page, log, '#agree')
   await humanClick(page, log, '#place')
-  await page.waitForURL('**/demo/done')
+  await placed(page)
   await records.until('/demo/done', LATE_KINDS)
+}
+
+// The humanlike walk on slow pages (slowPages), and how many wheels' scrolling they showed late: none, and the
+// scenario would be the humanlike walk again.
+async function shopOnSlowPages(page, log) {
+  await shopHumanlike(page, log)
+  log.lateScrolls = await lateScrolls(page)
 }
 
 // ---------------------------------------------------------------- bounce: open, leave after 0.3–0.8 s
@@ -338,7 +338,7 @@ async function timing(browser, runs) {
 }
 
 // What a scenario needs in its browser context before its page opens.
-const PREPARE = { ...CONSENT_PREPARE }
+const PREPARE = { ...CONSENT_PREPARE, 'late-scroll': slowPages }
 
 async function slowDown(context, page, rate) {
   if (rate <= 1) return
@@ -349,6 +349,7 @@ async function slowDown(context, page, rate) {
 const SCENARIOS = {
   direct: shopDirect,
   humanlike: shopHumanlike,
+  'late-scroll': shopOnSlowPages,
   bounce,
   'bounce-slow': bounce,
   privacy,

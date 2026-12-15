@@ -27,6 +27,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+import cake_home  # noqa: E402
 import geo_fixtures  # noqa: E402
 from agentcake import (codecs, config, doctor, doctor_lines, doctor_machine, geoip, geoip_build, store,  # noqa: E402
                        streams, timezone, updates, wording)
@@ -44,6 +45,7 @@ class ScratchHome(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="cake-test-")
         self.addCleanup(shutil.rmtree, self.home, True)
+        self.addCleanup(cake_home.let_go, self.home)  # geoip lets go of the database first: Windows keeps it otherwise
         env = mock.patch.dict(os.environ, {"CAKE_HOME": self.home, "CAKE_PORT": str(free_port())})
         env.start()
         self.addCleanup(env.stop)
@@ -256,6 +258,7 @@ class CityDatabase(ScratchHome):
         self.settings(**self.SERVER)
         updates.run(updates.AUTO, parts=[updates.PLACES], fetchers={updates.PLACES: unreachable})
 
+    @geo_fixtures.server_only
     def test_on_a_server_before_its_first_automatic_update_it_says_when_and_names_no_command(self):
         """A new server: serve downloads the database at its first check, minutes after it starts, so the line says
         when, and gives no command for a coding agent to run in the meantime."""
@@ -265,18 +268,21 @@ class CityDatabase(ScratchHome):
         self.assertRegex(info, rf"\b{first}\b\D+\b{last}\b minutes")
         self.assertNotIn("lists update", info)
 
+    @geo_fixtures.server_only
     def test_on_a_server_with_automatic_updates_off_it_names_the_update_command(self):
         _, verdict, info = self.line(dict(self.SERVER, lists_auto_update=False))
         self.assertEqual(verdict, doctor_lines.WARN)
         self.assertIn(f"{doctor_machine.paths.launcher()} lists update", info)
 
+    @geo_fixtures.server_only
     def test_after_a_failed_download_it_names_the_update_command(self):
-        """The next try waits for a daily check (retry_after_s), so the command is the way to have it now."""
+        """The next try waits minutes, then longer (missing_retry), so the command is the way to have it now."""
         self.fail_download()
         _, verdict, info = self.line(self.SERVER)
         self.assertEqual(verdict, doctor_lines.WARN)
         self.assertIn(f"{doctor_machine.paths.launcher()} lists update", info)
 
+    @geo_fixtures.server_only
     def test_a_database_of_this_month_or_the_last_passes_and_names_its_month(self):
         geo_fixtures.install(geoip.user_folder())
         for today in (datetime.date(2026, 11, 18), datetime.date(2026, 12, 31)):
@@ -284,6 +290,7 @@ class CityDatabase(ScratchHome):
             self.assertIs(ok, True, today)
             self.assertIn(geo_fixtures.MONTH, info)
 
+    @geo_fixtures.server_only
     def test_one_more_than_a_month_old_warns_and_names_the_update_command(self):
         geo_fixtures.install(geoip.user_folder())
         _, verdict, info = self.line(self.SERVER, datetime.date(2027, 1, 2))
@@ -291,6 +298,24 @@ class CityDatabase(ScratchHome):
         self.assertIn(geo_fixtures.MONTH, info)
         self.assertIn("lists update", info)
 
+    def test_on_windows_a_server_has_no_line_even_with_a_database(self):
+        """Windows is no server (geoip.server_system): there no city database is used, not even one that an earlier
+        version downloaded; doctor's server mode line says so (tests/test_doctor_mode.py)."""
+        geo_fixtures.install(geoip.user_folder())
+        with mock.patch.object(doctor_machine.paths, "windows", return_value=True):
+            self.assertIsNone(self.line(self.SERVER))
+
+    def test_on_windows_the_updates_line_names_the_lists_alone(self):
+        """With the updates on, a server's line names the city database too, which Windows never downloads."""
+        c = dict(config.load_cfg(), **self.SERVER, **{updates.SETTING: True})
+        days = updates.settings()["every_days"]
+        for windows, said in ((True, "doctor_updates_on"), (False, "doctor_updates_on_server")):
+            with self.subTest(windows=windows), mock.patch.object(geoip.paths, "windows", return_value=windows):
+                _, _, info = doctor_machine.updates_check(c)
+                self.assertTrue(info.startswith(wording.text(said, days=days)), info)
+                self.assertIs("city database" in info, not windows, info)
+
+    @geo_fixtures.server_only
     def test_one_that_cannot_be_read_warns_and_says_why(self):
         geo_fixtures.install(geoip.user_folder())
         with open(os.path.join(geoip.user_folder(), geoip.FILES["places"]), "wb") as f:

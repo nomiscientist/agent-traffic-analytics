@@ -8,7 +8,8 @@ Content-Encoding: gzip; any other client gets it as it is. Both answers carry Va
 between keeps them apart, and the same weak ETag of the script's text: a browser whose copy is still current gets a
 304 without the script (If-None-Match, RFC 9110 13.1.2). Each text of the script is compressed once and kept. On the
 listeners everything else stays as it was: the type, the public listener's Cache-Control and nosniff, no CORS; collect,
-/edge and the health checks are never compressed.
+/edge and the public listener's health check are never compressed (the local listener's /api answers are, as any API
+answer: tests/test_compression.py).
 """
 import gzip
 import http.client
@@ -186,14 +187,13 @@ class BothListeners(unittest.TestCase):
                 self.assertNotIn("content-length", headers)
                 self.assertEqual(headers.get("cache-control"), current.get("cache-control"))
 
-    def test_collect_edge_and_the_health_checks_are_not_compressed(self):
+    def test_collect_edge_and_the_public_health_check_are_not_compressed(self):
         browser = {"Accept-Encoding": BROWSER, "Origin": "https://www.example.com", "Content-Type": "text/plain"}
         batch = b'{"k":"' + SITE_KEY.encode() + b'","s":"notgzipped","u":"https://www.example.com/","e":[]}'
         answers = {"public collect": send(self.server.public + routes.COLLECT, browser, "POST", batch),
                    "public edge": send(self.server.public + edge_api.ROUTE, browser, "POST", b"{}"),
                    "public healthz": send(self.server.public + "/healthz", browser),
-                   "local collect": send(self.server.local + routes.COLLECT, browser, "POST", batch),
-                   "local health": send(self.server.local + "/api/health", browser)}
+                   "local collect": send(self.server.local + routes.COLLECT, browser, "POST", batch)}
         for name, (status, headers, _) in answers.items():
             with self.subTest(answer=name):
                 self.assertNotIn("content-encoding", headers)

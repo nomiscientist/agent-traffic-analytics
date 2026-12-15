@@ -11,6 +11,11 @@ as DB-IP writes them (country ZZ).
     install(folder, rows=ROWS, month=MONTH, now=NOW) -> about    the database converted into folder (made if missing),
                                 downloaded at now
     single(address, country, region, city) -> rows      one address placed, every other one unknown
+    server_only                 skips a test of a city database on Windows, which is no server (INSTALL.md): a
+                                Windows install never downloads or swaps one in (geoip.looks_up_places), nor opens one
+                                to look a place up (geoip._opened goes by server_system), whatever its settings say;
+                                tests/test_geoip.py holds that. What needs no database, such as the address check,
+                                runs there too
 """
 import csv
 import datetime
@@ -20,10 +25,13 @@ import ipaddress
 import os
 import sys
 import tempfile
+import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from agentcake import geoip_build  # noqa: E402
+from agentcake import geoip, geoip_build  # noqa: E402
+
+server_only = unittest.skipUnless(geoip.server_system(), "Windows is no server: there a city database is never used")
 
 MONTH = "2026-11"
 NOW = datetime.datetime(2026, 11, 18, 12, tzinfo=datetime.timezone.utc)

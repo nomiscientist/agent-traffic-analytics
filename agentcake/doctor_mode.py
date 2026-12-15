@@ -1,6 +1,9 @@
 """`doctor`'s lines on server mode's settings (public_listen), read from the settings alone: they need no connection.
 
 mode_checks(c) -> [(name, verdict, info)], none on this computer alone (doctor.py prints them after this computer's):
+- a public listener on Windows, which is no server (INSTALL.md), is a WARN (system_check): there a city database is
+  never used and no address is looked up (geoip.server_system), so the line says that server mode runs there without
+  support, that visitor locations are off and that a supported server runs Linux;
 - a public listener on a computer whose data folder (CAKE_HOME) is inside the user's home folder (paths.inside_home)
   is a WARN in conditional words (listen_check): 0.6.4's guide told the path route's computers to copy the server's
   public_listen, and such a computer listens on that address at its next start. A server installed as the Dockerfile
@@ -14,7 +17,7 @@ mode_checks(c) -> [(name, verdict, info)], none on this computer alone (doctor.p
   subdomain route public_url) has nothing that names the server (site_setup.names_a_server), so it runs on its own
   instead. SERVER.md's path rules put AgentCake under /cake.
 """
-from agentcake import paths
+from agentcake import geoip, paths
 from agentcake.doctor_lines import WARN
 from agentcake.site_setup import server_mode
 from agentcake.wording import text
@@ -23,7 +26,13 @@ from agentcake.wording import text
 def mode_checks(c):
     if not server_mode(c):
         return []
-    return listen_check(c) + root_check(c)
+    return system_check() + listen_check(c) + root_check(c)
+
+
+def system_check():
+    if geoip.server_system():
+        return []
+    return [(text("doctor_mode_server"), WARN, text("doctor_mode_windows_server"))]
 
 
 def listen_check(c):

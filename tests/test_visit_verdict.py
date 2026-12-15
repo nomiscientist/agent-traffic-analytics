@@ -17,10 +17,13 @@ A human tab on thin evidence with a human's run long enough to count (its verdic
 makes the visit Human + agent, as such a run makes a tab with agent evidence of its own; it is read from the stored
 verdict, and a verdict kept before it was kept reads as none. A human-looking run in an agent tab is the agent's own.
 Over every visit of up to three tabs, a human's run only ever takes an Agent visit to Human + agent.
+
+The pages' SQL works a verdict out itself (api/verdict_sql.py) as verdict_of does, for any value a column holds.
 """
 import itertools
 import json
 import os
+import sqlite3
 import sys
 import unittest
 import zoneinfo
@@ -32,7 +35,8 @@ from test_judging import KEY, SID, T0, S, JudgingCase, clicks, visit_batch  # no
 from verdict_cases import AGENT_RUN, CHROME_LINUX, HUMAN_RUN, behavior, evidence, hit, run  # noqa: E402
 import cake_home  # noqa: E402
 from agentcake import config, judging, paths, store, visit_stats, visit_verdict  # noqa: E402
-from agentcake.api import visits  # noqa: E402
+from agentcake.api import verdict_sql, visits  # noqa: E402
+from agentcake.api.answers import numbers  # noqa: E402
 from agentcake.detect import verdict  # noqa: E402
 from agentcake.visit_verdict import merge, tab_class, tab_verdict  # noqa: E402
 
@@ -159,6 +163,29 @@ class Merge(unittest.TestCase):
         self.assertEqual({merged(*order) for order in itertools.permutations(tabs)}, {AGENT})
         tabs = (TOO_LITTLE, NOT_SURE, BOT, NEVER)
         self.assertEqual({merged(*order) for order in itertools.permutations(tabs)}, {NOT_SURE})
+
+
+class VerdictInSQL(unittest.TestCase):
+    """verdict_sql over two columns gives what verdict_of gives for their values, as Python reads them: the class when
+    it has one by Python's truth (a text of a NUL alone is one), else the cake 0.3.4 verdict, else unsure's."""
+    CLASSES = EVERY_CLASS + tuple(numbers()["verdicts"]) + (
+        "", "\x00", "Human", " human", "human\x00", "prefetch", 0, 1, 0.0, 2.5, b"", b"human")
+    OLD = OLD_VERDICTS + tuple(numbers()["verdicts"]) + (
+        None, "", "\x00", "mixed", "bot", "not_sure", "excluded", "Agent", 0, 0.0, 1, b"", b"human")
+
+    def test_it_is_verdict_of_for_any_value_a_column_can_hold(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        # TEXT as sessions and visits declare (a number kept as its text), and untyped as a query's column (kept as is)
+        con.execute("CREATE TABLE typed(c TEXT, o TEXT)")
+        con.execute("CREATE TABLE untyped(c, o)")
+        for table in ("typed", "untyped"):
+            con.executemany(f"INSERT INTO {table} VALUES (?, ?)", itertools.product(self.CLASSES, self.OLD))
+            found = con.execute(f"SELECT c, o, {verdict_sql.verdict_sql('c', 'o')} FROM {table}").fetchall()
+            self.assertEqual(len(found), len(self.CLASSES) * len(self.OLD))
+            for verdict_class, old_verdict, verdict in found:
+                self.assertEqual(verdict, visits.verdict_of(verdict_class, old_verdict),
+                                 (table, verdict_class, old_verdict))
 
 
 class CloudBrowserTabs(unittest.TestCase):

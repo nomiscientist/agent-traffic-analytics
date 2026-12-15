@@ -5,7 +5,7 @@
 Threshold N4: the five published Ed25519 examples verify (four of cloudflare/web-bot-auth 01c0d10a, draft -01 E.2.1),
 the same five with one byte changed do not (invalid), five unsigned requests are none. Expired, not yet valid or too
 old signatures, a missing key and an expired key are declared, never invalid. One verification stays under
-verify_budget_ms (median of 100). Verifying opens no socket. Each session is verified once.
+verify_budget_ms (median of 100). Verifying opens no socket. A session's requests: test_webbotauth_sessions.py.
 """
 import base64, dataclasses, hashlib, json, os, socket, statistics, sys, time, unittest
 from unittest import mock
@@ -361,35 +361,6 @@ class CostAndNetwork(unittest.TestCase):
                     self.assertEqual(original.outcome, VERIFIED)
                     changed = webbotauth.verify_request(change(req), directory, created + 30, settings)
                     self.assertEqual(changed.outcome, INVALID)
-
-
-class Sessions(unittest.TestCase):
-    def setUp(self):
-        self.signed = request(sign([], AGENT, "sig1", ('"@authority"', '"signature-agent"'), "https://agent.example"))
-        self.sessions = webbotauth.SessionVerifier({"agent.example": [AGENT.jwk]}, SHIPPED, clock=lambda: NOW + 10)
-
-    def test_a_session_is_verified_once(self):
-        with mock.patch.object(webbotauth.ed25519, "verify", wraps=webbotauth.ed25519.verify) as verify:
-            first = self.sessions.verify("s1", self.signed)
-            again = self.sessions.verify("s1", request([]))
-        self.assertEqual(verify.call_count, 1)
-        self.assertIs(again, first)
-        self.assertEqual(first.outcome, VERIFIED)
-
-    def test_an_unsigned_request_is_not_remembered(self):
-        self.assertEqual(self.sessions.verify("s2", request([])).outcome, NONE)
-        self.assertEqual(self.sessions.verify("s2", self.signed).outcome, VERIFIED)
-        claim = request([("Signature-Agent", '"https://agent.example"')])  # a claim, no signature: not remembered
-        self.assertEqual(self.sessions.verify("s3", claim).outcome, DECLARED)
-        self.assertEqual(self.sessions.verify("s3", self.signed).outcome, VERIFIED)
-
-    def test_the_oldest_session_leaves_the_cache_first(self):
-        small = dataclasses.replace(SHIPPED, session_cache_size=2)
-        sessions = webbotauth.SessionVerifier({"agent.example": [AGENT.jwk]}, small, clock=lambda: NOW + 10)
-        with mock.patch.object(webbotauth.ed25519, "verify", wraps=webbotauth.ed25519.verify) as verify:
-            for session in ("a", "b", "c", "a"):
-                sessions.verify(session, self.signed)
-        self.assertEqual(verify.call_count, 4, "a was dropped when c came, so it is verified again")
 
 
 if __name__ == "__main__":

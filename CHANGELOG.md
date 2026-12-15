@@ -3,6 +3,242 @@
 Every release of AgentCake, newest first. Each release's files and their `SHA256SUMS` are on
 [GitHub Releases](https://github.com/tartini-ai/agent-traffic-analytics/releases).
 
+## 0.6.7
+
+The dashboard loads faster, most of all for the last 30 days and All time. When a session had several tabs open at the
+same time, AgentCake read the recorded data of each tab again on every load to work out the session's active time. It
+now works out each session's active time once and keeps it, and works it out again only when the session changes, when
+AgentCake is upgraded, or when it runs on a Python that reads other kinds of compressed data. It also works out each
+session's verdict inside its database, so the dashboard's two requests slow each other down less. The numbers stay the
+same.
+
+When you pick another date range, the page asks for its numbers right away. The Date range menu shows your pick at
+once. When the numbers arrive, the charts show them at once, without animation.
+
+The dashboard also has less to download. AgentCake now sends its page, its fonts and its numbers compressed, so the
+first load and each new date range arrive sooner over a slow connection. The first time you open the dashboard after
+AgentCake starts, it no longer waits while AgentCake lists the time zones: AgentCake now does that, and reads its lists,
+as it starts.
+
+On a server, a session whose Web Bot Auth signature failed on one upload can now be verified by a later upload whose
+signature matches.
+
+AgentCake's Docker image is now reproducible. Built the way GitHub builds it, a release folder always gives the same
+image, bit for bit, with the published image's digest. GitHub builds the image a second time, from nothing, and
+publishes it only if both builds have the same digest. `SERVER.md` ("AgentCake's image") says how to build it again on
+your server and compare. The `Dockerfile` now names its base image, `python:3.14-slim`, by its digest. So a server that
+builds the image itself (`docker compose build`) gets the base image that the release was tested with, on whatever day
+it builds. Fixes that Debian and Python publish later come with a new AgentCake release.
+
+Each release now also publishes the source code of the image's parts whose licences require it, such as the GPL and the
+LGPL, as `ghcr.io/tartini-ai/agentcake:<version>-source`: the source of each such Debian package, at the version in the
+image, and the source of the image's Python. GitHub checks each file against its hash and publishes the image only with
+its source. `SERVER.md` ("AgentCake's image") says how to copy it.
+
+On a server, AgentCake now answers at most 64 connections at once on each listener that faces the internet, and asks the
+others to send again a few seconds later. `deploy/Caddyfile` now holds AgentCake's sites only, and no global options.
+With systemd, installing it ends what 0.6.6's global options did to the other sites of your Caddy, unless you keep those
+options yourself, as "Upgrading from 0.6.6" says. When AgentCake restarts again and again soon after it starts, for
+example at its memory limit, it now holds back its background work for a while, and keeps recording visits.
+
+### Upgrading from 0.6.6
+
+- `deploy/Caddyfile` now holds AgentCake's sites only, and no global options: from now on it changes nothing for the
+  other sites of your Caddy. With systemd, installing it also ends what 0.6.6's global options did to them, as below.
+  Caddy now reads each upload whole, up to 1 MB, before it passes it on to AgentCake (`request_buffers 1MB`), so a
+  slow upload doesn't hold one of AgentCake's connections. AgentCake's site needs Caddy 2.11.6 or newer, which closes
+  an upload that sends nothing for a minute, over HTTP/1.1, HTTP/2 and HTTP/3 alike.
+  - As at every upgrade, add your subdomain to the new `deploy/Caddyfile`, and if you open the dashboard at a web
+    address, turn its block on again in that file, as SERVER.md's [Upgrading](SERVER.md#upgrading) says. If you raised
+    `public_max_body_bytes`, raise each `request_buffers` line in that file with it.
+  - With Docker Compose, Caddy now reads two files: `deploy/compose.caddyfile`, with the same timeouts that
+    AgentCake's file had in its global options before, and `deploy/Caddyfile`, which it imports. `docker-compose.yml`
+    mounts both. Don't copy your old `deploy/Caddyfile` over the new one: Compose's Caddy doesn't start with 0.6.6's
+    file. The Cloudflare lines of those global options are gone: AgentCake's site reads Cloudflare's header itself.
+  - With systemd and Caddy, check first that `caddy version` shows v2.11.6 or newer. Debian's own packages are older,
+    and so is the 2.11.2 of Debian 13's trixie-backports: install Caddy's own, as SERVER.md says. The global options
+    at the top of 0.6.6's file applied to every site of your Caddy. An upload that took more than a minute in all was
+    cut off, and a request from Cloudflare's IP address ranges was read as coming from the visitor that
+    `CF-Connecting-IP` names. Once you install the new file, your other sites lose both, and AgentCake's site loses
+    the upload limit. To keep either, copy its lines into your own global options before you install the new file, as
+    SERVER.md's [Upgrading](SERVER.md#upgrading) says. Keep `read_body 1m` even if this Caddy serves AgentCake alone:
+    it limits the uploads to AgentCake's site too. If a site of yours takes requests whose body can last more than a
+    minute, set it to the longest time those requests need instead. AgentCake's own site reads Cloudflare's header
+    itself, and needs none of the Cloudflare lines. SERVER.md also lists each global option, what it does to every
+    site, and when to add it.
+  - If the dashboard's DNS record is set to Proxied, set it to DNS only, as SERVER.md says. Behind Cloudflare's proxy,
+    Caddy now names Cloudflare's address to the dashboard, which then counts failed login attempts by it.
+  - If you changed AgentCake's site in a Caddyfile of your own, add `request_buffers 1MB` inside each of its
+    `reverse_proxy` blocks, and inside the dashboard's if you use it. If it sends `{client_ip}` as `X-Cake-Client-IP`,
+    as 0.6.6's file did, that names the visitor behind Cloudflare's proxy only while your global options keep the
+    Cloudflare lines: keep them, or read Cloudflare's header as the new file's site does.
+  - With nginx in front of your site (the path option), nothing changes as long as `proxy_request_buffering` stays on,
+    its default.
+  - With another proxy, make sure that it reads each upload whole before it forwards it. Otherwise AgentCake now cuts
+    off a slow upload after 2 minutes.
+- `deploy/cake.service`, the settings and the page script stay as they are.
+- On its first start, AgentCake adds four columns to its database. Then it works out each session's active time again in
+  the background, newest sessions first, and keeps it. Until a session's time is kept, the page works it out as 0.6.6
+  does.
+- After the upgrade, AgentCake classifies the sessions it already has again, once: a session when you open it, and the
+  others in the background, newest first. While it does, the dashboard may answer more slowly. The classifications stay
+  the same, apart from sessions of the AI crawler that the new lists add and sessions that name Cloudflare Browser Run
+  only by their User-Agent, platform or Signature-Agent header (see Detection).
+- To go back to 0.6.6, put its program back as SERVER.md's [Upgrading](SERVER.md#upgrading) says. You don't need to
+  restore the backup this time: 0.6.6 opens the database as 0.6.7 left it, with the visits recorded since the upgrade,
+  and classifies the sessions again. As it does, it needs as much memory as it always did (see Memory). A long session,
+  such as one recorded while 0.6.7 ran, can make it restart again and again, even if none did before the upgrade. With
+  systemd and Caddy, leave Caddy as it is: 0.6.6 works behind AgentCake's new site as 0.6.7 does. 0.6.6's
+  `deploy/Caddyfile` begins with global options of its own, which Caddy can't load after those at the top of
+  `/etc/caddy/Caddyfile`.
+- On Windows, AgentCake no longer downloads, swaps in or looks up the city database, because Windows isn't supported as
+  a server. When `public_listen` is set there, `agentcake doctor` says that server mode isn't supported and that visitor
+  locations are off. Before, with `public_listen` and `trust_lb` set there, every monthly update after the first failed,
+  and AgentCake downloaded the whole database again each day it ran, about 86 MB each time.
+
+### Security fixes
+
+- When a signed line in a web server log asks for a URL AgentCake can't read, such as one with an unclosed `[`,
+  AgentCake no longer keeps that URL, query and all, in the reason it gives for the line's Web Bot Auth signature. After
+  the upgrade, AgentCake also takes the URL out of the lines it imported before, and out of the classifications that
+  quote it, once, in the background. A backup made before AgentCake took it out keeps it: yours from before the upgrade,
+  and those AgentCake made in `backups/` before then. A copy that earlier writes left in the database file's unused
+  space can remain until AgentCake reuses that space.
+- On a server, the public listener, and the dashboard's when you open it at a web address, now each answer at most 64
+  connections at once. They answer a further connection at once with 503 and `Retry-After: 5`, and the page script, the
+  same as 0.6.6's, keeps that batch and sends it again 2 to 10 seconds later. In 0.6.6, each connection took a thread of
+  its own, with no limit on how many. The local page has no such limit: only the computer AgentCake runs on reaches it
+  (on a server, through your SSH tunnel).
+- On those two listeners, a request's body must now arrive within 2 minutes, however steadily it comes. In 0.6.6, a
+  client that sent 500 bytes a second, the slowest pace AgentCake allows, could take over half an hour to send the
+  largest upload AgentCake accepts, and hold its connection all that time.
+
+### Detection
+
+- On a server, a session whose Web Bot Auth signature failed on one upload, for example because a proxy changed a part
+  of the request that the signature covers, is now verified by a later upload whose signature matches its signer's key.
+  AgentCake checks each signed upload of a session until one verifies. In 0.6.6, once a signature of a session failed,
+  AgentCake gave the session's later uploads that result without checking them, so a later signature that matched
+  couldn't verify the visit. When an upload's signature gets a better result than every earlier one of its session, such
+  as verified after a failed one, AgentCake classifies the session again at once. A signature that keeps failing is now
+  checked on each upload, as other Web Bot Auth verifiers check every request. AgentCake checks a signature when an
+  upload arrives, so an upload received before the upgrade keeps the result its signature got then, even when its
+  session is classified again. Reported by ebrahim-rabie in
+  [#44](https://github.com/tartini-ai/agent-traffic-analytics/issues/44).
+- When a web server log has two requests from the same visitor at the same logged time that differ only in their query,
+  AgentCake counts them as one request, as before. It now keeps the one whose Web Bot Auth signature has the better
+  result: verified, then failed, then only declared. In 0.6.6, it kept the first one, so a verified signature could be
+  lost. Lines that arrive again still count once.
+- Cloudflare Browser Run is now classified the same way whichever evidence names it. A session that names it only by its
+  User-Agent, its platform (Cloudflare Workers) or a Signature-Agent header is now Human + agent when a person acted in
+  it long enough, as a session named by Browser Run's page traces or its signature already was, and Agent only
+  otherwise. In 0.6.6 such a session was always Agent only, even when the behavior looked human or a person took over. A
+  person can act in a Browser Run browser, through Cloudflare's Live View, so the name alone doesn't show that only an
+  agent acted. Signs of automation, such as webdriver, and a forged signature still make the session Agent only. When
+  the User-Agent also names a browser people use by hand, such as an AI app's own browser, the session is now named
+  Cloudflare Browser Run in the Automated browser row, as with its page traces. Pointed out by Vamsi-klu in
+  [#10](https://github.com/tartini-ai/agent-traffic-analytics/pull/10).
+- The lists that ship with AgentCake were built on 2026-12-14. They add one AI crawler, Sunrise Transcription's
+  SunriseTranscriptionReach, from ai.robots.txt. ChatGPT's key directory has two new keys in place of two that expired.
+  The published addresses of AWS, DigitalOcean, Google Cloud, iCloud Private Relay and ChatGPT-User changed. When
+  AgentCake classifies the stored sessions again after the upgrade, a session from that crawler is classified with its
+  name.
+
+### Memory
+
+- Classifying a long session takes much less memory, with the same result. AgentCake now reads each record of a session
+  once, and keeps only what the classification uses, such as the length of a typed text instead of the text. At the
+  default limit of 200,000 records in each of a session's streams, classifying one session took 0.6.6 about 1.2 GB and
+  now takes about 300 MB. A session that AgentCake 0.3 recorded as a replay alone took about 1.3 GB and now takes about
+  350 MB. In 0.6.6, such a session reached the restart at 80% of the 600 MB limit in `deploy/cake.service` and
+  `docker-compose.yml`. AgentCake then restarted, tried the session again, and restarted again.
+- A session can still need more memory than the limit allows, such as a replay of 200,000 events that each hold 10
+  pointer positions: about 2 GB.
+- When classifying one session stops AgentCake 2 times in a row, for example at its memory limit, AgentCake now sets
+  that session aside and goes on with the others. After the first stop, it waits 10 minutes before it classifies that
+  session again. The session keeps the classification it had. If it had none, the dashboard counts it as human, with the
+  Limited evidence tag. When the session gets new data, AgentCake tries again once 10 minutes have passed since it set
+  the session aside. Each time it sets the same session aside again, it waits twice as long, up to 6 hours. If the stops
+  came at the memory limit, AgentCake also tries again when it starts with a limit at least 10% higher. It also tries
+  again after an upgrade that changes how it classifies sessions. A stop of your own, such as `agentcake stop`, doesn't
+  count. AgentCake keeps the file `judging.json` in the data folder for this.
+- The log names each session that AgentCake sets aside. `agentcake doctor` warns how many sessions it couldn't classify.
+  For those at the memory limit, it says to raise the limit, as [`SERVER.md`](SERVER.md#memory) explains.
+- When AgentCake restarts 3 times in a row within 10 minutes of starting its background work, such as classifying
+  sessions, it now holds that work back for 10 minutes. Each further restart in a row doubles the hold, up to 6 hours.
+  Meanwhile AgentCake records visits as usual. This counts the restarts AgentCake makes when its memory nears its limit
+  or it stops answering, and the stops it couldn't record, such as when the system ends it at the memory limit. Once
+  the background work has run for 10 minutes, the count starts again. Raising the memory limit ends the hold at once.
+  The log says how long the work is held, and `agentcake doctor` and `/api/health` say until when. In 0.6.6, a server
+  whose background work reached the memory limit soon after each start restarted again and again, its listeners down
+  for a while each time.
+
+### Speed
+
+- AgentCake now sends the dashboard's page files compressed. The release carries a compressed copy of each page file
+  that compression makes more than 5% smaller, and AgentCake sends that copy to browsers that accept it. It also
+  compresses the dashboard's numbers: the largest answers shrink to about a tenth. Over a connection of 1.25 MB/s with
+  30 ms round trips, the dashboard's first load downloads 1.0 MB in place of 2.6 MB. The page finishes loading in 1.2
+  seconds in place of about 2.4, and its first numbers show about 1.6 seconds sooner. A new date range's numbers arrive
+  up to 0.06 seconds sooner. The copies make the release about 1 MB larger.
+- AgentCake compresses the numbers only for the dashboard page's own requests, and adds up to 100 random bytes to each
+  compressed answer, as Django does. So another site can't learn what an answer holds from its size (the BREACH attack).
+  Other requests, such as one from `curl`, get the numbers uncompressed, as in 0.6.6.
+- The first time you open the dashboard after AgentCake starts, its settings no longer wait while AgentCake lists the
+  time zones, which reads about 600 files. AgentCake now lists them, and reads its lists, in the background as it
+  starts. On a small cloud server, the settings took 1.6 seconds on the first load after an upgrade, and less than 0.1
+  seconds after that. On a Mac, they now take about 0.3 seconds the first time, in place of 0.6 to 0.8.
+- AgentCake now checks an upload's Web Bot Auth signature before the upload waits for its turn to write. Other uploads
+  and AgentCake's background work no longer wait for that check. In 0.6.6, an upload with four signatures that fail
+  could hold them up for about 0.1 seconds.
+- After the upgrade, while AgentCake works out the sessions' active times and likely intents again in the background,
+  the dashboard's requests go first between two sessions, as they already did while AgentCake classifies the sessions
+  again.
+- After the upgrade, AgentCake works out each session's likely intent and active time again once. A session that it
+  classifies again with the same result keeps them, so it no longer works each one out twice.
+
+### Failures that pass
+
+- When AgentCake can't open a file for a moment (too many open files), runs short of memory, or finds its database
+  busy, it now tries again after a wait. The wait starts at 5 seconds and doubles each time it fails again, up to 5
+  minutes. This applies to the city database, an updated copy of the lists, a session's likely intent and a session's
+  classification. In 0.6.6, AgentCake kept such a failure until new data came or it was restarted, so places could stay
+  unknown until the next month's city database or a restart. A classification that failed this way even waited, across
+  restarts, for new data or an upgrade, so a session could be left without a classification.
+- After a restart, AgentCake classifies again each session whose classification failed this way.
+- A failure that comes from the data itself, such as a file that's cut short or a stored value that can't be read,
+  still waits until that data changes.
+- While AgentCake can't read a newer copy of the lists, it keeps using the lists it has. A copy that fails to read never
+  replaces newer lists. When the copy in use is written again the same day, or is gone, AgentCake reads the lists a
+  restart would read.
+- When AgentCake starts while it can't list its lists folder, for example because too many files are open, it uses the
+  lists that ship with it and tries the folder again after a wait, as above. In 0.6.6, whatever needed the lists, such
+  as classifying a session, failed while AgentCake couldn't list the folder.
+- An update of the lists that lands within the step of the disk's file times (up to 2 seconds) after AgentCake last
+  looked is no longer missed until the next update or a restart: AgentCake looks at the lists folder once more 2 seconds
+  after it first reads each change.
+- A failed `agentcake lists update`, or a file another program leaves in the lists folder, no longer makes AgentCake
+  check again the Web Bot Auth signatures of sessions it had already verified.
+- When AgentCake's files change but its version doesn't, it now works out each session's likely intent again, as it
+  does for a session's active time. Two builds of one version, such as a release candidate and the release, no longer
+  share their stored intents.
+- On a server that has no city database yet, a failed download of it is now tried again 5 minutes after it failed,
+  then twice as long after each further failure, up to 6 hours. In 0.6.6, it was tried again only after 20 hours, so
+  places could stay unknown for most of a day. `agentcake doctor` warns once the downloads have failed for more than 20
+  hours. A server that has a city database still updates it once a month, and tries again 20 hours after a failure.
+
+### Warnings and tracebacks
+
+- AgentCake now closes every error answer it gets from a web address. Before, it left Python to close those that its
+  own local page gave to the health check of commands such as `agentcake start`, `status` and `doctor`, and to
+  `agentcake ping`; those from the AgentCake that `agentcake logs import` sends to; and those from the sources of the
+  lists. Python 3.14 warns about each answer that it has to close itself (a ResourceWarning, which Python shows only
+  when warnings are turned on).
+- On Python 3.11 to 3.13, AgentCake can't classify a session that an AgentCake before 0.6.5 stored with zstd
+  compression on Python 3.14. AgentCake's log (`cake.log`, or the journal under systemd) used to show a traceback for
+  that session each time AgentCake tried it, as if AgentCake had crashed. It now shows one line that names the session
+  and says why: reading zstd needs Python 3.14 or newer.
+
 ## 0.6.6
 
 On a server, AgentCake now stops when it hasn't answered for about a minute or its memory nears its limit, so that

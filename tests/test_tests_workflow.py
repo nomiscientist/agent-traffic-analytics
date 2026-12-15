@@ -22,6 +22,10 @@ from release_trees import ROOT, settings
 
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "tests.yml")
 RELEASE_WORKFLOW = os.path.join(ROOT, ".github", "workflows", "release.yml")
+# The step before each checkout, so that its git init prints no hint (test_workflow_checkouts.py)
+GIT_BRANCH = "git config --global init.defaultBranch main"
+GIT_BRANCH_STEP = ["      - name: Git's default branch, named before the checkout's git init",
+                   f"        run: {GIT_BRANCH}"]
 ATTRIBUTES = os.path.join(ROOT, ".gitattributes")
 CONTRIBUTING = os.path.join(ROOT, "CONTRIBUTING.md")
 PYPROJECT = os.path.join(ROOT, "pyproject.toml")
@@ -203,9 +207,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("    runs-on: ${{ matrix.os }}", self.windows)
 
     def checkout_and_python(self, job, python_with):
-        """The job's first two steps: the checkout of the pushed commit as it is, without credentials, and the
-        machine's Python; returns the steps after them."""
-        checkout, setup, *others = steps(job)
+        """The job's first three steps: git's default branch, the checkout of the pushed commit as it is, without
+        credentials, and the machine's Python; returns the steps after them."""
+        branch, checkout, setup, *others = steps(job)
+        self.assertEqual(branch, GIT_BRANCH_STEP)
         self.assertEqual((keys(checkout, 8), keys(setup, 8)), (["uses", "with"], ["uses", "id", "with"]))
         self.assertTrue(checkout[0].startswith("      - uses: actions/checkout@"))
         self.assertEqual(block(checkout, "        with:")[1:], ["          persist-credentials: false"])
@@ -279,8 +284,8 @@ class Workflow(unittest.TestCase):
                                     + (WINDOWS_TESTS_ENV if run == tests else []) for name, run in expected])
 
     def test_every_job_runs_what_a_pull_request_passes_and_fails_on_a_default_encoding(self):
-        """Every command of CONTRIBUTING.md and nothing else in each job, besides the line that says which Python and
-        CPU ran and, on Linux and macOS, what the browser tests need."""
+        """Every command of CONTRIBUTING.md and nothing else in each job, besides git's default branch, the line that
+        says which Python and CPU ran and, on Linux and macOS, what the browser tests need."""
         commands = pull_request_commands()
         self.assertTrue(commands)
         for command in commands:
@@ -288,7 +293,7 @@ class Workflow(unittest.TestCase):
         for job, expected in ((self.unix, [PROBE.replace("python ", "python3 ", 1)] + commands),
                               (self.windows, [PROBE] + [on_windows(command) for command in commands])):
             runs = [line[len("        run: "):] for line in job if line.startswith("        run: ")
-                    and not line.startswith(("        run: npm ", "        run: node "))]
+                    and not line.startswith(("        run: npm ", "        run: node ")) and line != GIT_BRANCH_STEP[1]]
             self.assertEqual(len([line for line in job if "run:" in line]),
                              len([line for line in job if line.startswith("        run: ")]))  # one line, one command
             self.assertEqual(sorted(runs), sorted(expected))
@@ -309,6 +314,8 @@ class Workflow(unittest.TestCase):
             runs = [index for index, line in enumerate(job) if line.startswith("        run: ")]
             self.assertTrue(runs)
             for index in runs:
+                if job[index] == GIT_BRANCH_STEP[1]:
+                    continue  # before the checkout, when nothing is set up yet: failing, it fails the job
                 step = next(start for start in range(index, -1, -1) if job[start].startswith("      - "))
                 if job is self.pages:
                     guards = (AFTER_NODE, AFTER_BROWSER)

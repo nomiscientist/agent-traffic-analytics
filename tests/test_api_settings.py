@@ -28,7 +28,7 @@ import windows_stand_in  # noqa: E402
 from api_client import Client, contract_problems  # noqa: E402
 from cake_server import AGENTCAKE  # noqa: E402
 import cake_home  # noqa: E402
-from agentcake import config, log_report, store, updates, wording  # noqa: E402
+from agentcake import config, geoip, log_report, store, updates, wording  # noqa: E402
 from agentcake.api import periods, visits  # noqa: E402
 from agentcake.detect import lists, lists_build  # noqa: E402
 from agentcake.units import BYTES_PER_MB, MS_PER_DAY, MS_PER_S, PERCENT  # noqa: E402
@@ -138,11 +138,15 @@ class Settings(SettingsCase):
 
     def test_the_update_takes_in_the_city_database_only_where_it_downloads_it(self):
         """On a server that reads the visitor's address (public_listen and trust_lb), as updates.due() and doctor say;
-        a public listener without trust_lb never looks up a place, so its update leaves the database out."""
+        a public listener without trust_lb never looks up a place, so its update leaves the database out, and so does
+        Windows, which is no server (geoip.looks_up_places)."""
         for values, downloads in (({}, False), ({"public_listen": "127.0.0.1:8080"}, False),
                                   ({"public_listen": "127.0.0.1:8080", "trust_lb": True}, True)):
             config.save_user(**values)
-            self.assertIs(self.settings()["lists"]["city_database"], downloads, values)
+            for windows in (False, True):
+                with self.subTest(windows=windows, **values), \
+                        mock.patch.object(geoip.paths, "windows", return_value=windows):
+                    self.assertIs(self.settings()["lists"]["city_database"], downloads and not windows)
 
     def test_before_any_update_there_is_no_last_update(self):
         self.assertEqual({key: self.settings()["lists"][key] for key in ("last_update", "failures", "failing")},

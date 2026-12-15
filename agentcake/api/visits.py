@@ -32,9 +32,9 @@ behaviour model split it into runs, place each run on its recording's clock; its
 (pages.Visit: each page view, and each new address a single-page app shows in one; a cake 0.3.4 visit has one), in
 all its tabs. A session of more than one tab has no segments but tabs: each tab's runs on the session's clock.
 
-SQLite functions registered on each connection keep these rules in Python and the filtering in SQL: cake_verdict(class,
-0.3.4 verdict), cake_turns(class, 0.3.4 verdict), cake_evidence(class, 0.3.4 verdict), cake_agent(verdict, detail),
-cake_label(verdict, detail) and cake_certainty(verdict, detail).
+A session's verdict is worked out by the SQL itself (verdict_sql.py); SQLite functions registered on each connection
+keep the other rules in Python and the filtering in SQL: cake_turns(class, 0.3.4 verdict), cake_evidence(class, 0.3.4
+verdict), cake_agent(verdict, detail), cake_label(verdict, detail) and cake_certainty(verdict, detail).
 
     connect()                          a database connection with those functions
     Scope()                            the WHERE of a query over SESSIONS (`visits v`, its first tab session `s`),
@@ -72,6 +72,7 @@ from urllib.parse import urlsplit
 from agentcake import intent, store
 from agentcake.api import agent_entries
 from agentcake.api.answers import numbers
+from agentcake.api.verdict_sql import tab_verdict_sql, verdict_sql
 from agentcake.detect.verdict_text import agent_label, agent_parts
 from agentcake.session_replay import STREAM
 from agentcake.units import PERCENT
@@ -84,10 +85,10 @@ GROUPS = ("all",) + VERDICTS + TURNS + EVIDENCE  # the session list's filters an
 AGENT_VERDICT, BOT = "agent", "bot"
 NAMED_VERDICTS = (AGENT_VERDICT, BOT)
 
-TAB_VERDICT = "cake_verdict(s.verdict_class, s.verdict)"  # a tab session's own, as `s`
+TAB_VERDICT = tab_verdict_sql("s")  # a tab session's own, as `s`
 TAB_TURN = "cake_turns(s.verdict_class, s.verdict)"
 TAB_THIN = "cake_evidence(s.verdict_class, s.verdict)"
-VERDICT = "cake_verdict(v.verdict_class, v.old_verdict)"  # a session's (a visit's: its merged class, visit_verdict.py)
+VERDICT = verdict_sql("v.verdict_class", "v.old_verdict")  # a session's (a visit's: its merged class, visit_verdict.py)
 TURN = "cake_turns(v.verdict_class, v.old_verdict)"
 THIN = "cake_evidence(v.verdict_class, v.old_verdict)"
 SHOWN = f"{VERDICT} IS NOT NULL"  # not 'excluded': SESSIONS joins only visits with a tab that counts
@@ -103,7 +104,7 @@ def tab_counts(alias):
     visits times sessions); each tab is found by its id instead. A column of INT affinity holds no text 0, so the
     comparison is the same."""
     return (f"+{alias}.is_test = 0 AND COALESCE({alias}.origin, 'site') != 'other' AND "
-            f"cake_verdict({alias}.verdict_class, {alias}.verdict) IS NOT NULL")
+            f"{tab_verdict_sql(alias)} IS NOT NULL")
 
 
 # The sessions, `v`: each visit, and each tab session in no visit yet as a session of its own (alone: its id), as it was
@@ -121,10 +122,10 @@ SESSIONS = f"{SESSION_ROWS} v JOIN sessions s ON s.id = {FIRST_TAB}"  # each ses
 # its page views).
 TABS = f"JOIN sessions ps ON ps.id IN {TAB_IDS} AND {tab_counts('ps')} LEFT JOIN session_web pw ON pw.session_id = ps.id"
 # The tabs of the session `v` whose own verdict is the session's, `a`: the ones whose agent the session names.
-NAMING = f"a.id IN {TAB_IDS} AND {tab_counts('a')} AND cake_verdict(a.verdict_class, a.verdict) = {VERDICT}"
+NAMING = f"a.id IN {TAB_IDS} AND {tab_counts('a')} AND {tab_verdict_sql('a')} = {VERDICT}"
 NAMING_TABS = f"JOIN sessions a ON {NAMING}"
-TAB_NAME = "cake_agent(cake_verdict(a.verdict_class, a.verdict), a.verdict_detail)"
-TAB_LABEL = "cake_label(cake_verdict(a.verdict_class, a.verdict), a.verdict_detail)"
+TAB_NAME = f"cake_agent({tab_verdict_sql('a')}, a.verdict_detail)"
+TAB_LABEL = f"cake_label({tab_verdict_sql('a')}, a.verdict_detail)"
 # A session's agent or bot as the pages call it: name (None when no name fits), label, without a name its category, and
 # the label's other parts (verdict_text.agent_parts): the operator of the agent range it came from, and its form.
 Called = namedtuple("Called", "name label category operator form")
@@ -158,14 +159,14 @@ def snapshot(con):
 
 def connect():
     con = store.db()
-    for name, function in (("cake_verdict", verdict_of), ("cake_turns", turns_of), ("cake_evidence", evidence_of),
-                           ("cake_agent", agent_of), ("cake_label", label_of), ("cake_certainty", certainty_of)):
+    for name, function in (("cake_turns", turns_of), ("cake_evidence", evidence_of), ("cake_agent", agent_of),
+                           ("cake_label", label_of), ("cake_certainty", certainty_of)):
         con.create_function(name, -1, function, deterministic=True)  # -1: SQLite passes the arguments as given
     return con
 
 
 def verdict_of(verdict_class, old_verdict):
-    """The contract's verdict (level 1); None for a prefetch that was no visit."""
+    """The contract's verdict (level 1); None for a prefetch that was no visit. The pages' SQL: verdict_sql.py."""
     verdicts = numbers()["verdicts"]
     if verdict_class:
         return verdicts.get(verdict_class)

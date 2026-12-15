@@ -5,11 +5,12 @@
 Tab sessions are recorded through collect as cake.js sends them and given the verdicts a judge leaves (judging is held
 still, as in test_api_tabs.py). The session page gives the intent and keeps it on the session's row with what it rests
 on; it is computed again only when that changes: a new upload, a tab judged again, new shop settings. A maintenance
-round computes the ones that are missing or stale, newest first; one it cannot read keeps what it had and waits for a
-change. The session list shows what is kept (null: not computed yet), filters by it and counts each intent; Top agents
-(/api/web's agents) can count one intent's sessions. No verdict changes, and the intent's rules are no part of the
-judge: new ones (an upgrade that changes only a threshold) judge no session again, and every session's intent is found
-again under them.
+round computes the ones that are missing or stale, newest first, letting the requests being answered end first
+before each, as the round of active times does (test_visit_time_round.py); one it cannot read keeps what it had and
+waits for a change. The session list shows what is kept (null: not computed yet), filters by it and counts each
+intent; Top agents (/api/web's agents) can count one intent's sessions. No verdict changes, and the intent's rules
+are no part of the judge: new ones (an upgrade that changes only a threshold) judge no session again, and every
+session's intent is found again under them.
 How a write makes it stale: test_visit_intent_changes.py.
 """
 import json
@@ -27,7 +28,8 @@ from test_api_tabs import (CLAUDE, FIRST, SECOND, SHOP, T0, THIRD, VISIT, TabsCa
                            page_record, replay_events)
 from test_judging import CHROME, KEY, S  # noqa: E402
 from api_client import Client  # noqa: E402
-from agentcake import config, datafiles, intent, judging, paths, visit_intent  # noqa: E402
+from request_answered import WHILE_S, kept_meanwhile, past_a_request, told, while_answered  # noqa: E402
+from agentcake import config, datafiles, intent, judging, paths, store, visit_intent, visit_time  # noqa: E402
 
 ON_OPEN = judging.on_open  # the judge's own: TabsCase holds the verdicts still in each test
 OTHER_VISIT = "e" * 32
@@ -194,6 +196,46 @@ class TheRound(IntentCase):
         self.assertEqual(self.kept(VISIT), "shopping")
         self.assertEqual(visit_intent.refresh(time.monotonic() + 60), 0, "nothing is stale any more")
 
+    def test_a_round_lets_a_request_being_answered_end_before_it_computes_a_session(self):
+        """As a loop's judgements do (store.in_turn): a page asked meanwhile waits for one session's intent at most."""
+        self.shop_visit()
+        self.about_visit()
+        meanwhile, computed = while_answered(self, visit_intent, lambda: visit_intent.refresh(time.monotonic() + 60))
+        self.assertEqual((meanwhile, computed), (0, 2))
+
+    def test_a_round_waits_for_a_request_until_its_deadline_at_most(self):
+        """A request that goes on past the round's deadline holds it up no longer: the round computes its first session
+        then, as one past its deadline does, and leaves the other to the next round."""
+        self.shop_visit()
+        self.about_visit()
+        refresh = (lambda: visit_intent.refresh(time.monotonic() + WHILE_S))
+        self.assertEqual(past_a_request(self, visit_intent, refresh, reads=1), (1, 1))
+
+    def test_a_round_run_within_a_request_waits_for_no_other_request(self):
+        self.shop_visit()
+        self.about_visit()
+        refresh = (lambda: visit_intent.refresh(time.monotonic() + 60))
+        self.assertEqual(past_a_request(self, visit_intent, refresh, reads=2, within_a_request=True), (2, 2))
+
+    def test_a_request_the_round_waits_for_is_told_a_loop_in_turn_may_take_the_lock_first(self):
+        """As for the round of active times (test_visit_time_round.py)."""
+        self.shop_visit()
+        self.about_visit()
+        self.assertEqual(told(self, lambda: visit_intent.refresh(time.monotonic() + 60)), ([True], 2))
+
+    def test_a_session_a_page_kept_while_the_round_waited_for_it_is_not_computed_again(self):
+        """The round reads each session's kept intent again after its wait: the page it waited for may have kept it."""
+        self.shop_visit()
+        self.about_visit()  # the newest, which the round waits before
+        revision = self.con.execute("SELECT intent_rev FROM visits WHERE id=?", (OTHER_VISIT,)).fetchone()[0]
+        start = visit_intent._settings()[1]
+        found = {"key": "shopping", "reasons": [], "guessed": False}  # an intent this session has not: the page's
+
+        with mock.patch.object(visit_intent, "_decide", wraps=visit_intent._decide) as computed:
+            keep = (lambda: visit_intent._keep(OTHER_VISIT, revision, start, found))
+            self.assertEqual(kept_meanwhile(self, lambda: visit_intent.refresh(time.monotonic() + 60), keep), 1)
+        self.assertEqual((computed.call_count, self.kept(OTHER_VISIT), self.kept()), (1, "shopping", "shopping"))
+
     def test_a_session_it_cannot_read_keeps_what_it_had_and_is_not_tried_again_until_it_changes(self):
         self.about_visit(visit=VISIT)
         visit_intent.refresh(time.monotonic() + 60)
@@ -203,7 +245,8 @@ class TheRound(IntentCase):
             self.assertEqual(visit_intent.refresh(time.monotonic() + 60), 1)
         self.assertEqual(self.kept(), "browsing", "what it had stays, and the list still counts it")
         self.assertEqual(visit_intent.refresh(time.monotonic() + 60), 0, "not tried again")
-        self.con.execute("UPDATE sessions SET judged_ms=judged_ms + 1000 WHERE id=?", (SECOND,))
+        # judged again into another verdict (a verdict judged the same again changes nothing it rests on)
+        self.con.execute("UPDATE sessions SET judged_ms=judged_ms + 1000, confidence='medium' WHERE id=?", (SECOND,))
         self.con.commit()
         self.assertEqual(visit_intent.refresh(time.monotonic() + 60), 1, "tried again once it changed")
         self.assertEqual(self.kept(), "shopping")
@@ -215,6 +258,18 @@ class TheRound(IntentCase):
         config.save_user(shop_cart_paths="/basket")
         self.assertEqual(visit_intent.refresh(time.monotonic() + 60), 2)
         self.assertEqual(self.kept(VISIT), "browsing")
+
+    def test_another_build_of_the_same_version_finds_every_intent_again(self):
+        """A release's candidates share a version, and so does a checkout being edited, while any module an intent
+        rests on may change between them: what a kept intent rests on holds the fingerprint of AgentCake's files."""
+        self.shop_visit()
+        self.about_visit()
+        visit_intent.refresh(time.monotonic() + 60)
+        self.addCleanup(started_again)
+        with mock.patch.object(visit_time, "basis", return_value="0" * visit_time.BASIS_CHARS):  # its files changed
+            started_again()
+            self.assertEqual(visit_intent.refresh(time.monotonic() + 60), 2, "found again under the other build")
+            self.assertEqual(visit_intent.refresh(time.monotonic() + 60), 0, "and kept under it")
 
     def test_the_upkeep_round_computes_them(self):
         from agentcake import maintenance
@@ -317,8 +372,9 @@ class NewIntentRules(IntentCase):
 
 
 def started_again():
-    """What AgentCake reads once after it starts: the judge's version, the data files, the intent rules' version."""
-    for cached in (judging.model_version, datafiles.load, visit_intent._version):
+    """What AgentCake reads once after it starts: the judge's version, the data files, the fingerprint of its files,
+    the intent rules' version."""
+    for cached in (judging.model_version, datafiles.load, visit_time.basis, visit_intent._version):
         cached.cache_clear()
 
 

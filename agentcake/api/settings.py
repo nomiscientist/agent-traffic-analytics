@@ -15,7 +15,7 @@ GET answers Settings (web/src/data/types.ts):
                    that updates them (detect/lists.py); last_update: when the last update ran, in the pages' words,
                    whether it succeeded and why not (null before the first), failures: failed runs in a row, failing:
                    enough of them to warn (updates.py); city_database: whether the update takes in the city database
-                   too, only on a server that reads the visitor's address (geoip.sees_addresses, as doctor says)
+                   too, only on a server that looks the visitors' places up (geoip.looks_up_places, as doctor says)
     lists_auto_update   whether `serve` updates the lists, and on a server the city database, once a month
     retention_days, budget_mb, auto_free    the settings of these names (defaults.json, then the user's config.json:
                    the names cake 0.3.4 used); retention_choices from defaults.json, budget_choices_mb from
@@ -106,7 +106,7 @@ def _lists(now_ms, c):
     return {key: status[key] for key in ("built", "age_days", "max_age_days", "stale")} | {
         "update_command": answers.words()["lists_update"].format(launcher=paths.page_launcher()),
         "last_update": ran, "failures": updated["failures"], "failing": updated["failing"],
-        "city_database": geoip.sees_addresses(c)}
+        "city_database": geoip.looks_up_places(c)}
 
 
 def disk(con, c):

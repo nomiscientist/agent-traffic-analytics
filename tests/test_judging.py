@@ -319,12 +319,19 @@ JUDGE_SUPPORT = {
     "codecs": "the codecs this Python reads, kept with a judgement that failed (judge_here()); no verdict reads them",
     "config": "the owner's settings: changing one makes no new judge",
     "datafiles": "the loader of the data files, which the fingerprint holds themselves (data/)",
+    "failure_wait": "how long a failure waits before it is tried again (a lists copy, the city database, a judgement) "
+                    "and whose it is (this_computers(), which decides judge_waits.FOR_WANT); no verdict reads it",
+    "judge_waits": "when a judgement that failed for want of this computer's resources is tried again; no verdict "
+                   "reads it",
     "downloads": "the lists' downloads for `agentcake lists update` (detect/lists_build.py); judging downloads nothing",
     "edge_token": "a log line's request path, read as the middleware reads it, for log import; judging reads none",
     "files": "the lists' folders, moved and removed for `agentcake lists update` (detect/lists_build.py); judging "
              "moves none",
     "geoip": "address_check.current() only, the dashboard's and doctor's warning; judging calls check()",
     "judge_pause": "when a loop's judgement waits for a page being answered; what it decides is unchanged",
+    "judge_stops": "which judgement was under way when serve stopped, the sessions that wait after one stopped it, "
+                   "and those set aside after their judgements kept stopping it (failed as their data stand, as an "
+                   "error's); whether and when a session is judged, never what its verdict is",
     "paths": "where the package and its data folder are",
     "session_replay": "the session's stored rrweb events, read",
     "store": "the database's tables, which the verdict is written into",

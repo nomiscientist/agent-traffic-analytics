@@ -5,7 +5,7 @@
   "description": "GET /api/health : read by `agentcake doctor` and the install check (the same fields as AgentCake 0.3.4); the pages don't use it.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["ok", "version", "pid", "home", "site_key", "sessions", "real_sessions", "selfcheck_visits", "space", "address_check", "places", "updates", "memory"],
+  "required": ["ok", "version", "pid", "home", "site_key", "sessions", "real_sessions", "selfcheck_visits", "space", "address_check", "places", "updates", "memory", "judging"],
   "properties": {
     "ok": { "type": "boolean" },
     "version": { "$ref": "common.schema.json#/$defs/Text" },
@@ -56,6 +56,16 @@
         }
       }
     },
+    "judging": {
+      "description": "How many sessions serve set aside because judging them stopped it 2 or more times in a row (judge_stops.py: the memory watch's restart for memory or for a listener that stopped answering, or, on Linux, an end serve could not record, such as the system's at its memory limit) that still wait, as their data and judge stand or with new data until their wait has passed, and how many of them at its memory limit: each is judged again on new data once its wait has passed, after an upgrade that changes the judge, and, at the memory limit, when serve starts with a limit raised by 10% or more. doctor warns of each kind.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["set_aside", "at_memory_limit"],
+      "properties": {
+        "set_aside": { "$ref": "common.schema.json#/$defs/Count" },
+        "at_memory_limit": { "$ref": "common.schema.json#/$defs/Count" }
+      }
+    },
     "updates": {
       "description": "The update of the lists and, on a server, the city database: whether it runs once a month (lists_auto_update), the last run (monthly or by the command; null before the first), the failed runs in a row and whether that is enough to warn.",
       "type": "object",
@@ -87,10 +97,10 @@
       }
     },
     "memory": {
-      "description": "What serve holds of its own, in memory or in swap (RssAnon plus VmSwap), and the most it may hold (its cgroup's memory limit, else the machine's memory), null both off Linux; the restarts its watch made (liveness.py), oldest first: when, why, and the memory or the listener's address; and the last time it freed memory, the step before a restart for memory (memory_reclaim.py), null before the first since serve started: when, its memory before and after, its limit, and how long it took.",
+      "description": "What serve holds of its own, in memory or in swap (RssAnon plus VmSwap), and the most it may hold (its cgroup's memory limit, else the machine's memory), null both off Linux; the restarts its watch made (liveness.py), oldest first: when, why, and the memory or the listener's address; and how long the background work had run (work_s, from 0.6.7, absent when it had not begun, and once a later run of it reached 10 minutes) and the memory limit then (limit_bytes, from 0.6.7 for each); lost, from 0.6.7, is a stop serve could not record itself, which the next start found; the last time it freed memory, the step before a restart for memory (memory_reclaim.py), null before the first since serve started: when, its memory before and after, its limit, and how long it took; and hold, until when the background work waits after restarts in a row soon after it began, and how many (restart_loop.py), null when it does not wait.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["used_bytes", "limit_bytes", "restarts", "reclaim"],
+      "required": ["used_bytes", "limit_bytes", "restarts", "reclaim", "hold"],
       "properties": {
         "used_bytes": { "type": ["integer", "null"], "minimum": 0 },
         "limit_bytes": { "type": ["integer", "null"], "minimum": 0 },
@@ -102,10 +112,11 @@
             "required": ["at_ms", "why"],
             "properties": {
               "at_ms": { "$ref": "common.schema.json#/$defs/Ms" },
-              "why": { "enum": ["memory", "stalled"] },
+              "why": { "enum": ["memory", "stalled", "lost"] },
               "used_bytes": { "$ref": "common.schema.json#/$defs/Count" },
               "limit_bytes": { "$ref": "common.schema.json#/$defs/Count" },
-              "address": { "$ref": "common.schema.json#/$defs/Text" }
+              "address": { "$ref": "common.schema.json#/$defs/Text" },
+              "work_s": { "$ref": "common.schema.json#/$defs/Count" }
             }
           }
         },
@@ -119,6 +130,15 @@
             "after_bytes": { "$ref": "common.schema.json#/$defs/Count" },
             "limit_bytes": { "$ref": "common.schema.json#/$defs/Count" },
             "took_ms": { "$ref": "common.schema.json#/$defs/Ms" }
+          }
+        },
+        "hold": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["until_ms", "restarts"],
+          "properties": {
+            "until_ms": { "$ref": "common.schema.json#/$defs/Ms" },
+            "restarts": { "$ref": "common.schema.json#/$defs/Count" }
           }
         }
       }

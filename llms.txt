@@ -12,19 +12,19 @@ To install it, a coding agent follows INSTALL.md one command at a time and then 
 
 ## Docs
 
-- [README](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/README.md): what AgentCake shows, how to install it and how it decides
-- [Install](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/INSTALL.md): instructions for an AI coding assistant, one command per step
-- [Manual install](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/docs/manual-install.md): installing AgentCake by hand, without a coding agent, then upgrading, stopping and uninstalling it
-- [Questions](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/docs/FAQ.md): detecting AI agents, Claude in Chrome, accuracy, privacy and how it differs from other tools
-- [Agents](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/docs/agents.md): the AI agents and bots AgentCake recognizes, and how it recognizes each one
-- [Compare](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/docs/compare.md): how AgentCake compares with web analytics and bot protection
-- [Server](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/SERVER.md): running AgentCake for a public website's visitors, with Docker or systemd
-- [Privacy](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/PRIVACY.md): what is recorded, where it is kept and how to delete it
+- [README](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/README.md): what AgentCake shows, how to install it and how it decides
+- [Install](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/INSTALL.md): instructions for an AI coding assistant, one command per step
+- [Manual install](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/docs/manual-install.md): installing AgentCake by hand, without a coding agent, then upgrading, stopping and uninstalling it
+- [Questions](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/docs/FAQ.md): detecting AI agents, Claude in Chrome, accuracy, privacy and how it differs from other tools
+- [Agents](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/docs/agents.md): the AI agents and bots AgentCake recognizes, and how it recognizes each one
+- [Compare](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/docs/compare.md): how AgentCake compares with web analytics and bot protection
+- [Server](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/SERVER.md): running AgentCake for a public website's visitors, with Docker or systemd
+- [Privacy](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/PRIVACY.md): what is recorded, where it is kept and how to delete it
 
 ## Optional
 
-- [Upload format](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/docs/collect-format.md): what the page script sends
-- [Evaluation](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/eval/README.md): how accuracy is measured
-- [Changelog](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/CHANGELOG.md): what each release changed
-- [Security](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/SECURITY.md): how to report a vulnerability
-- [Contributing](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.6/CONTRIBUTING.md): tests, checks and rules for a change
+- [Upload format](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/docs/collect-format.md): what the page script sends
+- [Evaluation](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/eval/README.md): how accuracy is measured
+- [Changelog](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/CHANGELOG.md): what each release changed
+- [Security](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/SECURITY.md): how to report a vulnerability
+- [Contributing](https://raw.githubusercontent.com/tartini-ai/agent-traffic-analytics/v0.6.7/CONTRIBUTING.md): tests, checks and rules for a change

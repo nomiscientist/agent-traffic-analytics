@@ -1,10 +1,11 @@
-"""tools/releasing/caddyfile.py: deploy/Caddyfile trusts exactly the Cloudflare ranges of the lists that ship.
+"""tools/releasing/caddyfile.py: deploy/Caddyfile names exactly the Cloudflare ranges of the lists that ship.
 
     python3 -I -m unittest discover -s tests -v      (from the repository root)
 
-refresh() writes the lists' ranges into the Caddyfile's trusted_proxies line, IPv4 then IPv6, and changes nothing else
-of the file; a second refresh changes nothing. check() refuses a tree whose line names other ranges, and says how to
-fix it. A Caddyfile without the line, or lists without the entry, are refused. The repository's own Caddyfile passes.
+refresh() writes the lists' ranges into the remote_ip line of the site's @cloudflare matcher, IPv4 then IPv6, and
+changes nothing else of the file; a second refresh changes nothing. check() refuses a tree whose line names other
+ranges, and says how to fix it. A Caddyfile without the line, or lists without the entry, are refused. The
+repository's own Caddyfile passes.
 """
 import json
 import os
@@ -18,14 +19,11 @@ from tools.releasing.settings import ReleaseError
 
 V4, V6 = ["198.51.100.0/24", "203.0.113.0/24"], ["2001:db8::/32"]  # documentation ranges, standing in for Cloudflare's
 CADDYFILE = """# a made-up Caddyfile
-{
-\tservers {
-\t\ttrusted_proxies static 192.0.2.0/24
-\t\tclient_ip_headers CF-Connecting-IP
-\t}
-}
-
 cake.example.com {
+\t@cloudflare {
+\t\tremote_ip 192.0.2.0/24
+\t\theader CF-Connecting-IP *
+\t}
 \trespond 404
 }
 """
@@ -56,7 +54,7 @@ class Refresh(unittest.TestCase):
 
     def test_it_writes_the_lists_ranges_and_keeps_the_rest_of_the_file(self):
         self.assertTrue(caddyfile.refresh(self.tree, settings()))
-        expected = CADDYFILE.replace("static 192.0.2.0/24", "static " + " ".join(V4 + V6))
+        expected = CADDYFILE.replace("remote_ip 192.0.2.0/24", "remote_ip " + " ".join(V4 + V6))
         self.assertEqual(self.text(), expected)
         self.assertEqual(caddyfile.named(self.tree, settings()), V4 + V6)
         caddyfile.check(self.tree, settings())
@@ -72,9 +70,9 @@ class Refresh(unittest.TestCase):
             caddyfile.check(self.tree, settings())
 
     def test_a_caddyfile_without_the_line_is_refused(self):
-        write(self.tree, settings()["caddyfile"]["file"], CADDYFILE.replace("trusted_proxies", "# trusted_proxies"))
+        write(self.tree, settings()["caddyfile"]["file"], CADDYFILE.replace("remote_ip", "# remote_ip"))
         for step in (caddyfile.refresh, caddyfile.check):
-            with self.subTest(step=step.__name__), self.assertRaisesRegex(ReleaseError, "trusted_proxies static"):
+            with self.subTest(step=step.__name__), self.assertRaisesRegex(ReleaseError, "remote_ip"):
                 step(self.tree, settings())
 
     def test_lists_without_the_entry_are_refused(self):

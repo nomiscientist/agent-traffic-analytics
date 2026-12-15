@@ -30,7 +30,8 @@ DOCUMENT = re.compile(r"[A-Za-z0-9_./-]+\.md\b")
 # an sh script; a Windows folder or file has an access list, not the permissions doctor reads elsewhere or mode 600.
 WINDOWS_CHANGES = {
     "site_sentence": [("with curl or", "with curl.exe or")],
-    "web_not_built": [("npm ci && npm run build", "npm.cmd ci  and then  npm.cmd run build")],
+    "web_not_built": [("npm ci --ignore-scripts && npm run build",
+                       "npm.cmd ci --ignore-scripts  and then  npm.cmd run build")],
     **{entry: [("npm install ./{folder}", "npm.cmd install ./{folder}")]
        for entry in ("setup_site_mw_express", "setup_site_mw_next", "setup_site_mw_hono",
                      "doctor_site_middleware_package")},

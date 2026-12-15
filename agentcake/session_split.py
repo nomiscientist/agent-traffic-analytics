@@ -20,6 +20,7 @@ web_props.py knew of the one before (the visitor and its identify hash, the entr
 cake.js's session record carries the page's source to a session it begins on the page.
 
     route(con, batch) -> Batch                 the batch, with the session id the rules give it
+    peek(con, batch) -> id                     the session id route() would give it now, writing nothing
     continuation_id(tab, n) -> id              the id of a tab's n-th session (n >= 2), 32 hex digits like cake.js's
     with_continuations(con, ids) -> [id]        the ids and every session cut from them (agentcake delete)
 """
@@ -78,21 +79,35 @@ def route(con, batch):
     if batch.page_view is None:
         return batch
     tab, times = batch.session, activity_times(batch)
+    session, begins, before = _place(con, batch, times)
+    _clock(con, session, tab, times, insert=begins)
+    if before is not None:
+        _carry(con, before, session)
+    return batch if session == batch.session else dataclasses.replace(batch, session=session)
+
+
+def peek(con, batch):
+    """The session id route() would give the batch as the database stands now; writes nothing. collect.py checks a
+    signed upload's signature with it before taking store.LOCK, where route() gives the session the batch is kept in
+    (another request of the tab may have moved it meanwhile)."""
+    if batch.page_view is None:
+        return batch.session
+    return _place(con, batch, activity_times(batch))[0]
+
+
+def _place(con, batch, times):
+    """(session, begins, before) of a batch whose activity is at times: the session it goes to, whether that session
+    begins with it, and the session it is cut from (None when it is not cut from one)."""
+    tab = batch.session
     rows = con.execute("SELECT session_id, active_from, active_last FROM session_web WHERE tab_id=? "
                        "ORDER BY active_from", (tab,)).fetchall()
     if not rows:
-        _clock(con, tab, tab, times, insert=True)
-        return batch
+        return tab, True, None
     t = times[0] if times else _first_time(batch)
     row = _session_at(rows, t)
     if times and row is rows[-1] and _expired(row, times[0]):
-        session = _next_id(con, tab, len(rows) + 1)
-        _clock(con, session, tab, times, insert=True)
-        _carry(con, row[0], session)
-    else:
-        session = row[0]
-        _clock(con, session, tab, times, insert=False)
-    return batch if session == batch.session else dataclasses.replace(batch, session=session)
+        return _next_id(con, tab, len(rows) + 1), True, row[0]
+    return row[0], False, None
 
 
 def with_continuations(con, ids):

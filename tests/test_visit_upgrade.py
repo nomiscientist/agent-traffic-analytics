@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from api_client import Client  # noqa: E402
 from test_visit_join import BS, MINUTE_MS, OTHER_VISITOR, T0, JoinCase, tab  # noqa: E402
-from agentcake import config, maintenance, migrate, paths, store, visit_upgrade  # noqa: E402
+from agentcake import config, judge_stops, maintenance, migrate, paths, store, visit_upgrade  # noqa: E402
 from agentcake.storage_config import SETTINGS  # noqa: E402
 
 KEY = visit_upgrade.KEY
@@ -194,6 +194,7 @@ class StartsAtOnce(Upgrade):
         """The first round would wait maintenance_tick_ms (30 seconds), and each round places them for
         visit_upgrade_round_ms at most: until then the dashboard counted each older tab as a session of its own."""
         self.con.close()
+        self.addCleanup(judge_stops.STATE.update, {"armed": False})  # its settle() arms it: not for the tests after
         stop = maintenance.start(dict(SETTINGS, maintenance_tick_ms=3_600_000))  # no round within the test
         self.addCleanup(stop.set)
         state, deadline = None, time.monotonic() + 30

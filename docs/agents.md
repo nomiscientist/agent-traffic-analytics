@@ -6,7 +6,7 @@ AgentCake names the AI agents and bots that visit your website. This page lists 
 
 AgentCake only records visits that run its [page script](../SERVER.md#the-page-script-on-your-site), so crawlers and bots that don't run JavaScript aren't recorded. It names an agent or a bot from what it finds in a [session](FAQ.md#what-is-a-session): one browser's visit to your site, across all of its tabs.
 
-The lists on this page were built on December 8, 2026. They hold 143 entries for agents and 480 for bots, 7 request signers and 22 lists of IP address ranges that companies publish, 15 of which confirm names. Some names belong to more than one entry: each of those shows, after the name, the User-Agent text that tells it apart, or its list id when it has none. Each release of AgentCake includes these lists. Unless you turn off `lists_auto_update` ([SERVER.md](../SERVER.md#firewall)), AgentCake also downloads newer ones once a month.
+The lists on this page were built on December 14, 2026. They hold 143 entries for agents and 481 for bots, 7 request signers and 22 lists of IP address ranges that companies publish, 15 of which confirm names. Some names belong to more than one entry: each of those shows, after the name, the User-Agent text that tells it apart, or its list id when it has none. Each release of AgentCake includes these lists. Unless you turn off `lists_auto_update` ([SERVER.md](../SERVER.md#firewall)), AgentCake also downloads newer ones once a month.
 
 ## How AgentCake recognizes a name
 
@@ -441,10 +441,10 @@ Bots are named programs that aren't agents, such as search crawlers. AgentCake c
 
 </details>
 
-### AI crawlers (142)
+### AI crawlers (143)
 
 <details>
-<summary>Show 142 names</summary>
+<summary>Show 143 names</summary>
 
 | Name | Company | Recognized by | Listed by |
 |---|---|---|---|
@@ -571,6 +571,7 @@ Bots are named programs that aren't agents, such as search crawlers. AgentCake c
 | scopy docs crawler | scopy | User-Agent `scopy-docs-crawler` | PostHog |
 | SemrushBot-OCOB | Semrush | User-Agent `SemrushBot-OCOB` | ai.robots.txt |
 | Sidetrade indexer bot | Sidetrade | User-Agent `Sidetrade indexer bot` | ai.robots.txt |
+| SunriseTranscriptionReach | Sunrise Transcription | User-Agent `SunriseTranscriptionReach` | ai.robots.txt |
 | Terra Cotta | Ceramic AI | User-Agent `Terra Cotta` | ai.robots.txt |
 | TerraCotta | Ceramic AI | User-Agent `TerraCotta` | ai.robots.txt |
 | TikTok AI | ByteDance | User-Agent `TikTokSpider` | PostHog, ai.robots.txt |
@@ -848,8 +849,8 @@ Every name comes from one of these lists, as the **Listed by** column says. Each
 
 - **AgentCake** adds 3 names from its own research. [`sources.json`](../agentcake/data/lists/sources.json) gives the source of each.
 - **botscent** lists 101 of these names, from `registry/tokens.json`, `registry/names.json`, `registry/page.json`, `registry/signers.json`, `registry/keys.json` in [nalinbhardwaj/botscent](https://github.com/nalinbhardwaj/botscent/tree/7f9480037c60e2ebac7d655ede3f885bda27bde4) at commit `7f948003`, November 11, 2026. License: MIT ([full text](../agentcake/data/lists/botscent.LICENSE.txt)).
-- **PostHog** lists 507 of these names, from `products/web_analytics/backend/hogql_queries/bot_definitions.py` in [PostHog/posthog](https://github.com/PostHog/posthog/tree/2cfa0c20a9ed9bb2bf598aeeed6a56e3d72cc3f0) at commit `2cfa0c20`, December 8, 2026. License: MIT ([full text](../agentcake/data/lists/posthog.LICENSE.txt)).
-- **ai.robots.txt** lists 179 of these names, from `robots.json` in [ai-robots-txt/ai.robots.txt](https://github.com/ai-robots-txt/ai.robots.txt/tree/4e3d7fe6fe16d17911467881244250f34585732a) at commit `4e3d7fe6`, December 7, 2026. License: MIT ([full text](../agentcake/data/lists/ai-robots-txt.LICENSE.txt)).
+- **PostHog** lists 507 of these names, from `products/web_analytics/backend/hogql_queries/bot_definitions.py` in [PostHog/posthog](https://github.com/PostHog/posthog/tree/91bf421c3992a75773e7b2a5194978f76b57fa22) at commit `91bf421c`, December 9, 2026. License: MIT ([full text](../agentcake/data/lists/posthog.LICENSE.txt)).
+- **ai.robots.txt** lists 180 of these names, from `robots.json` in [ai-robots-txt/ai.robots.txt](https://github.com/ai-robots-txt/ai.robots.txt/tree/fc9556847f224a2063a008f66fbe357977db9fbf) at commit `fc955684`, December 10, 2026. License: MIT ([full text](../agentcake/data/lists/ai-robots-txt.LICENSE.txt)).
 - **Companies** come from the same lists. Where a list gives no company, or something else in its place, such as a sentence, the product, a language or another spelling of a company, AgentCake gives the company from the company's own pages or from the name alone, or **Not known** when no page names one, and [`sources.json`](../agentcake/data/lists/sources.json) says which.
 - **IP address ranges** come from each company's own published list, linked in the tables above.
 - **Request signers** come from botscent's list and AgentCake's own. AgentCake copies each signer's keys from its key directory for each release, and again at each monthly update.

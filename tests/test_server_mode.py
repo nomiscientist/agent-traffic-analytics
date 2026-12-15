@@ -212,7 +212,10 @@ class LoadBalancerHeaders(unittest.TestCase):
         cake_home.scratch(cls.addClassCleanup)  # published_range() reads the lists in use from the data folder
         cls.address = published_agent_address()
         cls.expected_range = netfacts.published_range(cls.address)[0]
-        trusting, not_trusting = CakeServer(trust_lb=True), CakeServer(trust_lb=False)
+        trusting = CakeServer(trust_lb=True)
+        cls.addClassCleanup(trusting.remove)
+        not_trusting = CakeServer(trust_lb=False)
+        cls.addClassCleanup(not_trusting.remove)
         cls.servers = (trusting, not_trusting)
         with mock.patch.dict(os.environ, {"CAKE_HOME": trusting.home}):  # while the server runs, as lists update does
             geo_fixtures.install(geoip.user_folder(), geo_fixtures.single(cls.address, "US", "Texas", "San Antonio"))
@@ -226,18 +229,15 @@ class LoadBalancerHeaders(unittest.TestCase):
         cls.outputs = [server.stop() for server in cls.servers]
         cls.trusting, cls.not_trusting = trusting, not_trusting
 
-    @classmethod
-    def tearDownClass(cls):
-        for server in cls.servers:
-            server.remove()
-
     def test_every_visit_was_accepted(self):
         self.assertEqual(set(self.answers.values()), {204}, self.answers)
 
     def test_public_listener_with_trust_lb_reads_them(self):
+        """The place only on a server system: Windows is no server and looks no place up (geoip.server_system)."""
         net = self.trusting.net_of("public")
-        self.assertEqual((net["range"], net["country"], net["city"], net["proto"]),
-                         (self.expected_range, "US", "San Antonio", "HTTP/2"))
+        place = ("US", "San Antonio") if geoip.server_system() else (None, None)
+        self.assertEqual((net["range"], net.get("country"), net.get("city"), net["proto"]),
+                         (self.expected_range, *place, "HTTP/2"))
 
     def test_local_listener_ignores_them(self):
         self.assertIsNone(self.trusting.net_of("local"))
@@ -280,15 +280,12 @@ class UnreadableRequestTarget(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = CakeServer(trust_lb=False)
+        cls.addClassCleanup(cls.server.remove)
         cls.statuses = {(listener, method): status_of_raw_request(port, f"{method} {cls.UNREADABLE} HTTP/1.1")
                         for listener, port in (("local", cls.server.local_port), ("public", cls.server.public_port))
                         for method in ("GET", "POST", "OPTIONS")}
         cls.health = (http(cls.server.local + "/api/health")[0], http(cls.server.public + "/healthz")[0])
         cls.output = cls.server.stop()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.remove()
 
     def test_both_listeners_answer_400(self):
         self.assertEqual(self.statuses, {key: 400 for key in self.statuses})
@@ -326,6 +323,7 @@ class BodyFraming(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = CakeServer(trust_lb=False)
+        cls.addClassCleanup(cls.server.remove)
         listeners = {"local": (cls.server.local_port, "", config.DEFAULTS["local_max_body_bytes"]),
                      "public": (cls.server.public_port, PREFIX, config.DEFAULTS["public_max_body_bytes"])}
         cls.statuses = {(name, framing): status_of_post(port, prefix + routes.COLLECT, list(framing))
@@ -337,10 +335,6 @@ class BodyFraming(unittest.TestCase):
                       for name, (port, prefix, _) in listeners.items()}
         cls.health = (http(cls.server.local + "/api/health")[0], http(cls.server.public + "/healthz")[0])
         cls.output = cls.server.stop()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.remove()
 
     def test_each_framing_is_refused_on_both_listeners(self):
         self.assertEqual(self.statuses, {(name, framing): self.REFUSED[framing] for name, framing in self.statuses})
@@ -376,15 +370,12 @@ class NestedPastJson(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = CakeServer(trust_lb=False)
+        cls.addClassCleanup(cls.server.remove)
         deep = gzip.compress(b'{"k":"' + SITE_KEY.encode() + b'","x":' + b"[" * cls.DEPTH + b"]" * cls.DEPTH + b"}")
         bases = {"local": cls.server.local, "public": cls.server.public}
         cls.statuses = {name: status_of_collect(base, deep) for name, base in bases.items()}
         cls.visits = {name: status_of_collect(base, visit(f"afterdeep{name}")) for name, base in bases.items()}
         cls.output = cls.server.stop()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.remove()
 
     def test_both_listeners_refuse_it_400(self):
         self.assertEqual(self.statuses, {"local": 400, "public": 400})

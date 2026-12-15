@@ -10,7 +10,8 @@ that names a server (site_setup.names_a_server), which stores the visits' replay
 leaves it to the server, and there is no share line.
 lists_check(): the age of the name and address lists in use (detect/lists.py) against max_age_days:
 older is a WARN naming `agentcake lists update`, which downloads them now, or an upgrade. places_check(c), on a
-server only (geoip.sees_addresses: on this computer every visit is 127.0.0.1 and there is no line): the city database
+server only (geoip.looks_up_places: on this computer every visit is 127.0.0.1, Windows is no server, and there is no
+line): the city database
 the visitors' places are looked up in (geoip.py); none yet, one that cannot be read, or one older than
 data/geo.json's max_months_old is a WARN naming the same command. While the updates are on and none has been
 downloaded or failed to be (updates.untried), the WARN says instead when serve's first check, minutes after it starts,
@@ -42,7 +43,7 @@ SENTENCE_ENDS = (".", "!", "?")  # an update's error ends one sentence of the li
 
 
 def machine_checks(c, today=None):
-    places = [places_check(c, today)] if geoip.sees_addresses(c) else []
+    places = [places_check(c, today)] if geoip.looks_up_places(c) else []
     if names_a_server(c):  # the server stores the visits' replays, and its doctor checks its own disk
         storage = [(text("doctor_disk"), SKIP, text("doctor_not_checked_server"))]
     else:
@@ -105,8 +106,8 @@ def places_check(c, today=None):
 
 def _places_coming(c, launcher):
     """How a server without a city database gets one: before any update has tried, serve's first check downloads it
-    (when that comes, from sources.json); with the updates off, or after a download failed (the next try waits for a
-    later daily check), the command that downloads it now."""
+    (when that comes, from sources.json); with the updates off, or after a download failed (serve tries again after a
+    wait that grows with each failure in a row, minutes at first: updates.py), the command that downloads it now."""
     if c.get(updates.SETTING) and updates.untried(updates.PLACES):
         first, last = (seconds // S_PER_MIN for seconds in updates.settings()["first_check_s"])
         return text("doctor_places_first_update", first=first, last=last)
@@ -117,7 +118,7 @@ def updates_check(c):
     found = updates.status(c)
     last = found["last"]
     if found["auto"]:
-        said = [text("doctor_updates_on_server" if geoip.sees_addresses(c) else "doctor_updates_on",
+        said = [text("doctor_updates_on_server" if geoip.looks_up_places(c) else "doctor_updates_on",
                      days=updates.settings()["every_days"])]
     else:
         said = [text("doctor_updates_off")]

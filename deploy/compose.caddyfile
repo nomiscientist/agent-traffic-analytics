@@ -1,0 +1,25 @@
+# The Caddyfile of docker-compose.yml's Caddy, mounted as /etc/caddy/Caddyfile: the global options of a Caddy that
+# serves AgentCake alone, then AgentCake's sites (deploy/Caddyfile, mounted next to it as agentcake.caddyfile).
+# Without Docker, your own /etc/caddy/Caddyfile takes this file's place, with your own global options, and imports
+# deploy/Caddyfile the same way (SERVER.md).
+#
+# Over HTTP/1.1 and HTTP/2, a client that takes more than a minute to send a request's headers is cut off. Over any
+# protocol, a client that takes more than a minute to send a request's body is cut off too (over HTTP/3 since Caddy
+# 2.11.6), and a connection that waits 5 minutes for its next request is closed. A client that sends its headers
+# slowly over HTTP/3 holds a stream of Caddy's, but none of AgentCake's: Caddy passes a request on only once it has
+# read it whole. A cake.js upload is at most 50 KB, which a minute's read_body allows under 1 KB a second;
+# read_header's minute is Caddy's own default, as idle's 5 minutes is. Global options apply to every site of a Caddy:
+# this one serves AgentCake's alone.
+#
+# Written from Caddy's documentation (Apache-2.0): global options, the servers option timeouts, and import.
+{
+	servers {
+		timeouts {
+			read_header 1m
+			read_body 1m
+			idle 5m
+		}
+	}
+}
+
+import agentcake.caddyfile

@@ -5,9 +5,10 @@ it), at the first check after a server starts without a database and then once a
 data/geo.json names.
 
     update(c=None, fetch=None, now=None) -> {"updated": folder, "month"} | {"current": month} | {"skipped": "local"}
-        the update's part (updates.py): on an AgentCake that sees visitor addresses (geoip.sees_addresses), the newest
-        published month into <CAKE_HOME>/geo, unless the database in use is that month already. Elsewhere it is
-        skipped: every visit to AgentCake on this computer comes from 127.0.0.1, so a city database would never be read.
+        the update's part (updates.py): on an AgentCake that looks visitors' places up (geoip.looks_up_places), the
+        newest published month into <CAKE_HOME>/geo, unless the database in use is that month already. Elsewhere it is
+        skipped: every visit to AgentCake on this computer comes from 127.0.0.1, so a city database would never be read,
+        and Windows is no server (geoip.server_system).
     download(root, fetch=None, now=None, have=None) -> {"updated": root, "month"} | {"current": have}
         This month's file, or the month before while this month's is not published yet (data/geo.json "source"),
         converted and swapped in whole: a reader sees the old database or the new one, never a mix. Raises
@@ -58,8 +59,7 @@ def http_fetch(settings=FETCH):
         def once():
             try:
                 _copy(url, path, settings)
-            except urllib.error.HTTPError as error:
-                error.close()
+            except urllib.error.HTTPError as error:  # raised closed (downloads.urlopen)
                 if error.code == SOURCE["not_published_status"]:
                     return False
                 raise  # another status: an attempt that failed
@@ -98,7 +98,7 @@ def months(now):
 
 
 def update(c=None, fetch=None, now=None):
-    if not geoip.sees_addresses(config.load_cfg() if c is None else c):
+    if not geoip.looks_up_places(config.load_cfg() if c is None else c):
         return {"skipped": "local"}
     in_use = geoip.database()
     return download(geoip.user_folder(), fetch, now, have=in_use.month if in_use else None)

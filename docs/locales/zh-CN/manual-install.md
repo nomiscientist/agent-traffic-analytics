@@ -67,7 +67,7 @@ AgentCake 是免费的开源软件，采用 MIT 许可证。
 
 ## 在电脑上安装 AgentCake
 
-如果你的电脑上已经装了 AgentCake，请先用 `--version` 运行你平时用的命令，例如 `agentcake --version`；如果用的是单文件版本，例如 `python3 ~/agentcake/agentcake.pyz --version`。在 Windows 上，单文件版本的命令以 `&` 和 `python.exe` 的路径开头，见[第 2 步](#2-安装-agentcake)。本指南中凡是写着 `agentcake` 的地方，都改用这个命令。如果它显示 `agentcake 0.6.6`，也就是本指南的版本，请跳过第 1 步和第 2 步。如果它显示的版本更旧，请改为按照[升级 AgentCake](#升级-agentcake)操作。如果它显示的版本更新，请改为按照那个版本的指南操作。
+如果你的电脑上已经装了 AgentCake，请先用 `--version` 运行你平时用的命令，例如 `agentcake --version`；如果用的是单文件版本，例如 `python3 ~/agentcake/agentcake.pyz --version`。在 Windows 上，单文件版本的命令以 `&` 和 `python.exe` 的路径开头，见[第 2 步](#2-安装-agentcake)。本指南中凡是写着 `agentcake` 的地方，都改用这个命令。如果它显示 `agentcake 0.6.7`，也就是本指南的版本，请跳过第 1 步和第 2 步。如果它显示的版本更旧，请改为按照[升级 AgentCake](#升级-agentcake)操作。如果它显示的版本更新，请改为按照那个版本的指南操作。
 
 如果你删除过以前的 AgentCake，但保留了它的数据文件夹，请在启动 AgentCake 之前先复制这个文件夹，做法见[升级 AgentCake](#升级-agentcake)的第 4 步。新版本打开数据库时，会把数据库更新到最新。
 
@@ -80,25 +80,25 @@ AgentCake 是免费的开源软件，采用 MIT 许可证。
 先下载校验文件：
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/SHA256SUMS
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/SHA256SUMS
 ```
 
 使用 uv 时，下载 wheel 文件：
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/agentcake-0.6.6-py3-none-any.whl
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/agentcake-0.6.7-py3-none-any.whl
 ```
 
 使用 Python 时，改为下载单文件版本：
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/agentcake.pyz
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/agentcake.pyz
 ```
 
 如果之后要配置服务器，再下载发行版压缩包：
 
 ```sh
-curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.6/agentcake-0.6.6.tar.gz
+curl -fsSLO https://github.com/tartini-ai/agent-traffic-analytics/releases/download/v0.6.7/agentcake-0.6.7.tar.gz
 ```
 
 然后校验下载的文件：
@@ -116,7 +116,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 在 Windows 上，请用各自的命令校验下载的每个文件。wheel 文件：
 
 ```powershell
-if ((certutil.exe -hashfile agentcake-0.6.6-py3-none-any.whl SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.6-py3-none-any.whl').Line)[0]) { 'agentcake-0.6.6-py3-none-any.whl: OK' } else { 'agentcake-0.6.6-py3-none-any.whl: FAILED' }
+if ((certutil.exe -hashfile agentcake-0.6.7-py3-none-any.whl SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.7-py3-none-any.whl').Line)[0]) { 'agentcake-0.6.7-py3-none-any.whl: OK' } else { 'agentcake-0.6.7-py3-none-any.whl: FAILED' }
 ```
 
 单文件版本：
@@ -128,7 +128,7 @@ if ((certutil.exe -hashfile agentcake.pyz SHA256)[1] -eq (-split (Select-String 
 发行版压缩包：
 
 ```powershell
-if ((certutil.exe -hashfile agentcake-0.6.6.tar.gz SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.6.tar.gz').Line)[0]) { 'agentcake-0.6.6.tar.gz: OK' } else { 'agentcake-0.6.6.tar.gz: FAILED' }
+if ((certutil.exe -hashfile agentcake-0.6.7.tar.gz SHA256)[1] -eq (-split (Select-String -Path SHA256SUMS -SimpleMatch -Pattern '  agentcake-0.6.7.tar.gz').Line)[0]) { 'agentcake-0.6.7.tar.gz: OK' } else { 'agentcake-0.6.7.tar.gz: FAILED' }
 ```
 
 wheel 文件或 `agentcake.pyz` 必须显示 `OK`；如果下载了发行版压缩包，它也必须显示 `OK`。如果某个文件显示 `FAILED`，或者命令提示没有校验任何文件，请不要安装或运行这个文件。请删除它，然后重新下载。
@@ -138,7 +138,7 @@ wheel 文件或 `agentcake.pyz` 必须显示 `OK`；如果下载了发行版压�
 使用 uv 时，安装 `agentcake` 命令。请在同一个文件夹中运行以下命令：
 
 ```sh
-uv tool install --python 3.14 ./agentcake-0.6.6-py3-none-any.whl
+uv tool install --python 3.14 ./agentcake-0.6.7-py3-none-any.whl
 ```
 
 如果你的电脑上没有 Python 3.14，uv 会下载它。使用 Python 3.14 时，录制内容占用的空间更小。在 Windows 上，如果 uv 下载的 Python 或 uv 安装的 `agentcake.exe` 运行失败，并提示 `os error 4551`（英文 Windows 上的提示是 `An Application Control policy has blocked this file`），请改用 Python 安装。要查看存放这个命令的文件夹，请运行：
@@ -151,7 +151,7 @@ uv tool dir --bin
 
 使用 Python 时，不需要安装。命令是 `python3` 加上文件的路径，例如 `python3 ~/agentcake/agentcake.pyz`。请把这个文件留在原处：它就是 AgentCake。在 Windows 上，命令依次是 `&`、`py -0p` 显示的 `python.exe` 的路径和文件的路径，两个路径都放在单引号中，例如 `& 'C:\Users\<name>\AppData\Local\Python\pythoncore-3.14-64\python.exe' 'C:\Users\<name>\agentcake\agentcake.pyz'`。如果路径中有 `'`，请把它输入两次。
 
-本指南后面的 `agentcake` 都代表你的命令。要检查命令能否使用，请运行 `agentcake --version`。它会显示 `agentcake 0.6.6`。
+本指南后面的 `agentcake` 都代表你的命令。要检查命令能否使用，请运行 `agentcake --version`。它会显示 `agentcake 0.6.7`。
 
 ### 3. 启动 AgentCake
 

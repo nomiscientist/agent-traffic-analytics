@@ -2,24 +2,43 @@
 # as ghcr.io/tartini-ai/agentcake:<version>, for linux/amd64 and linux/arm64 (we build it, people pull it).
 #
 # .github/workflows/release.yml builds a v<version> tag into a draft release; the maintainer publishes it, which runs
-# this workflow and pypi.yml. It builds nothing from the repository and checks nothing out: it downloads the published
-# release folder (agentcake-<version>.tar.gz) and SHA256SUMS, checks the folder and the wheel inside it against
-# SHA256SUMS, and builds that folder's Dockerfile in it, as `docker compose build` does in the release folder on a
-# server (SERVER.md). So the image holds the released wheel, and only it (the folder's .dockerignore). The folder's
-# docker-compose.yml must name this image at this version: that is the image the release's servers pull. The base
-# image (the Dockerfile's PYTHON_IMAGE) is looked up once and named by its digest, so every build below uses the same.
+# this workflow and pypi.yml. It builds nothing from the repository: it downloads the published release folder
+# (agentcake-<version>.tar.gz) and SHA256SUMS, checks the folder and the wheel inside it against SHA256SUMS, and builds
+# that folder's Dockerfile in it, as `docker compose build` does in the release folder on a server (SERVER.md). So the
+# image holds the released wheel, and only it (the folder's .dockerignore). The folder's
+# docker-compose.yml must name this image at this version: that is the image the release's servers pull. The image is
+# reproducible bit for bit (the Dockerfile says how): the folder's Dockerfile must name its base image by digest, and
+# every build is stamped with the release's own time, SOURCE_DATE_EPOCH, the time tools/release.py gives every file
+# of the folder (its commit's), with BuildKit's rewrite-timestamp.
 #
 # Nothing is pushed before both images have run here, linux/arm64 under QEMU: each must print the release's version,
 # hold every file of the released wheel with the wheel's own bytes, and turn healthy (the Dockerfile's HEALTHCHECK,
-# `agentcake status`). Then both are built again from the build cache and pushed by digest, without a tag, and the
-# pushed images must hold the tested images' layers. The second job has GitHub sign the build's provenance
+# `agentcake status`). Then both are built again from nothing, without the build cache, which must hold the tested
+# images' layers before anything is pushed, and once more from the cache, pushed by digest without a tag: the pushed
+# image must be the one built from nothing, digest for digest, and hold the tested images' layers. The second job has
+# GitHub sign the build's provenance
 # (actions/attest), pushes the signature next to the image, and only then tags the image: the version, and latest when
 # this is the newest release that is not a pre-release, so a fix for an older version never moves latest back. So a tag
 # only ever names an image whose provenance is signed. A version's image is published once: a run for a version that
 # already has one stops before it builds, and runs go one at a time, so two can't move latest out of order. The images
-# carry the OCI labels, and the index the same annotations, which GitHub's package page reads. BuildKit's own
+# carry the OCI labels: the repository's address, and the release's version, commit and licence (from its tag, its
+# commit and its wheel), so that each platform's image can be built again from the release folder alone (SERVER.md);
+# the index carries them as annotations too, with the repository's description from GitHub's settings, which GitHub's
+# package page reads from it. BuildKit's own
 # provenance, which nobody signs, is off, so the index lists the two platforms alone. `gh attestation verify` checks
 # the signed provenance (SERVER.md, "AgentCake's image").
+#
+# The image's Debian packages include programs under the GPL and the LGPL, whose terms ask that their source go with
+# them: the run also publishes ghcr.io/tartini-ai/agentcake:<version>-source, the source of each part whose licence
+# asks for it, at the version in the image, and CPython's (SERVER.md, "AgentCake's image"). Before the image is
+# pushed, the first job checks out the repository at the release's tag, for its tools alone, and lists each
+# platform's packages in the image built from nothing (tools/releasing/image_sources.py list), downloads their source
+# from Debian's archive and python.org, each file checked against its hashes (fetch), checks that the folder holds
+# those files and SOURCES.md alone, which names nothing of this machine (tools/releasing/source_image.py context),
+# builds the source image from that folder alone, from nothing (FROM scratch, stamped with the release's time), checks
+# that each platform's image holds the folder's files and nothing else (contents), and pushes it by digest, which must
+# be the one checked. The second job tags it <version>-source just before it tags the image, and that tag never moves
+# either. A source that can't be downloaded or checked fails the job, so the image is never published without it.
 #
 # It runs in this repository only, and only for a tag: started by hand (`gh workflow run image.yml --ref v<version>`),
 # for the tag of a published release whose publishing started no run. The token is GITHUB_TOKEN alone. The first job
@@ -47,7 +66,7 @@ jobs:
   image:
     if: github.repository == 'tartini-ai/agent-traffic-analytics' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read # to download the release's files
       packages: write # to push the image, by digest, to ghcr.io
@@ -55,6 +74,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       tags: ${{ steps.tags.outputs.tags }}
       digest: ${{ steps.push.outputs.digest }}
+      source_digest: ${{ steps.source_push.outputs.digest }}
     defaults:
       run:
         shell: bash
@@ -77,10 +97,14 @@ jobs:
           test "$(ls "$folder/dist")" = "$wheel"
           awk -v name="$wheel" '$2 == name' SHA256SUMS | (cd "$folder/dist" && sha256sum -c)
           docker compose --file "$folder/docker-compose.yml" config --images | grep -Fx "$IMAGE:$version"
+          # Every build starts from the base image the Dockerfile names by its digest, never a newer one.
+          grep -Eqx 'ARG PYTHON_IMAGE=[^ ]+@sha256:[0-9a-f]{64}' "$folder/Dockerfile"
           {
             echo "version=$version"
             echo "folder=release/$folder"
             echo "licenses=$(unzip -p "$folder/dist/$wheel" "agentcake-$version.dist-info/METADATA" | sed -n 's/^License-Expression: //p')"
+            # The release's own time: tools/release.py stamps it on every file of the folder, and tar keeps it.
+            echo "epoch=$(stat -c %Y "$folder/Dockerfile")"
           } >> "$GITHUB_OUTPUT"
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -105,20 +129,43 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
-      - name: Name the base image by its digest
-        id: base
-        working-directory: ${{ steps.release.outputs.folder }}
+      - name: Name the labels and the index's annotations
+        id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          LICENSES: ${{ steps.release.outputs.licenses }}
         run: |
-          base="$(sed -n 's/^ARG PYTHON_IMAGE=//p' Dockerfile)"
-          digest="$(docker buildx imagetools inspect "$base" --format '{{json .Manifest}}' | jq -r .digest)"
-          echo "python_image=$base@$digest" >> "$GITHUB_OUTPUT"
+          labels=("org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+                  "org.opencontainers.image.version=$VERSION" "org.opencontainers.image.revision=$GITHUB_SHA"
+                  "org.opencontainers.image.licenses=$LICENSES")
+          description="$(gh repo view "$GITHUB_REPOSITORY" --json description --jq .description)"
+          # build-push-action reads its labels and annotations inputs as CSV, which drops a double quote that the
+          # builds below keep: the push would then have other bytes than the build from nothing.
+          for value in "${labels[@]}" "$description"; do
+            case "$value" in *'"'*)
+              echo "a label or the repository's description has a double quote: $value" >&2; exit 1 ;;
+            esac
+          done
+          {
+            echo "labels<<EOF"
+            printf '%s\n' "${labels[@]}"
+            echo "EOF"
+            echo "annotations<<EOF"
+            printf 'index:%s\n' "${labels[@]}" "org.opencontainers.image.description=$description"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Build each platform's image here, without pushing it
         working-directory: ${{ steps.release.outputs.folder }}
         env:
-          PYTHON_IMAGE: ${{ steps.base.outputs.python_image }}
+          SOURCE_DATE_EPOCH: ${{ steps.release.outputs.epoch }}
+          LABELS: ${{ steps.labels.outputs.labels }}
         run: |
+          labels=()
+          while read -r label; do labels+=(--label "$label"); done <<< "$LABELS"
           for arch in amd64 arm64; do
-            docker buildx build --platform "linux/$arch" --build-arg PYTHON_IMAGE="$PYTHON_IMAGE" --load --tag "agentcake-candidate:$arch" .
+            docker buildx build --platform "linux/$arch" "${labels[@]}" --output type=docker,rewrite-timestamp=true \
+              --tag "agentcake-candidate:$arch" .
           done
       - name: Run each image; it prints the version, holds the released wheel's files and turns healthy
         working-directory: ${{ steps.release.outputs.folder }}
@@ -169,40 +216,117 @@ jobs:
             if [ "$newest" = "$GITHUB_REF_NAME" ]; then echo "$IMAGE:latest"; fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-      - name: Name the labels and the index's annotations
-        id: labels
+      - name: Build both platforms again, from nothing; it must hold the layers that ran, and the push its digest
+        id: rebuild
+        working-directory: ${{ steps.release.outputs.folder }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          LICENSES: ${{ steps.release.outputs.licenses }}
+          SOURCE_DATE_EPOCH: ${{ steps.release.outputs.epoch }}
+          LABELS: ${{ steps.labels.outputs.labels }}
+          ANNOTATIONS: ${{ steps.labels.outputs.annotations }}
         run: |
-          description="$(gh repo view "$GITHUB_REPOSITORY" --json description --jq .description)"
-          keys=("org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-                "org.opencontainers.image.version=$VERSION" "org.opencontainers.image.revision=$GITHUB_SHA"
-                "org.opencontainers.image.licenses=$LICENSES" "org.opencontainers.image.description=$description")
-          {
-            echo "labels<<EOF"
-            printf '%s\n' "${keys[@]}"
-            echo "EOF"
-            echo "annotations<<EOF"
-            printf 'index:%s\n' "${keys[@]}"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          labels=()
+          while read -r label; do labels+=(--label "$label"); done <<< "$LABELS"
+          annotations=()
+          while read -r annotation; do annotations+=(--annotation "$annotation"); done <<< "$ANNOTATIONS"
+          docker buildx build --no-cache --platform linux/amd64,linux/arm64 --provenance=false "${labels[@]}" \
+            "${annotations[@]}" --output "type=oci,dest=$RUNNER_TEMP/rebuilt.tar,rewrite-timestamp=true" \
+            --metadata-file "$RUNNER_TEMP/rebuilt.json" .
+          # The images that ran came from builds of their own: each platform's layers must be theirs before anything
+          # is pushed, or the image is not reproducible.
+          mkdir "$RUNNER_TEMP/rebuilt" && tar -xf "$RUNNER_TEMP/rebuilt.tar" -C "$RUNNER_TEMP/rebuilt"
+          blob() { echo "$RUNNER_TEMP/rebuilt/blobs/sha256/${1#sha256:}"; }
+          index="$(jq -r '.manifests[0].digest' "$RUNNER_TEMP/rebuilt/index.json")"
+          for arch in amd64 arm64; do
+            manifest="$(jq -r --arg arch "$arch" '.manifests[] | select(.platform.architecture == $arch) | .digest' \
+              "$(blob "$index")")"
+            rebuilt="$(jq -c .rootfs.diff_ids "$(blob "$(jq -r .config.digest "$(blob "$manifest")")")")"
+            tested="$(docker image inspect "agentcake-candidate:$arch" --format '{{json .RootFS.Layers}}' | jq -c .)"
+            echo "linux/$arch: built from nothing $rebuilt, ran $tested"
+            test "$rebuilt" = "$tested"
+          done
+          digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/rebuilt.json")"
+          grep -Eqx 'sha256:[0-9a-f]{64}' <<< "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Git's default branch, named before the checkout's git init
+        run: git config --global init.defaultBranch main
+      - name: Check out the tools that list the image's parts and download their source, not to build the image
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repository
+          persist-credentials: false
+      - name: List each platform's parts and download the source their licences ask for, each file checked
+        working-directory: repository
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          umask 022
+          # The source image keeps the files' modes, which the umask gives: the same on any runner.
+          # The image built from nothing, which is the one pushed (its digest is checked against the push's).
+          for arch in amd64 arm64; do
+            python3 -I tools/releasing/image_sources.py list "$RUNNER_TEMP/rebuilt.tar" --platform "linux/$arch" \
+              --json "$RUNNER_TEMP/$arch.json"
+          done
+          python3 -I tools/releasing/image_sources.py fetch "$RUNNER_TEMP/amd64.json" "$RUNNER_TEMP/arm64.json" \
+            "$RUNNER_TEMP/source" --image "$IMAGE:$VERSION"
+          # The source image's build context: those files and SOURCES.md, nothing else.
+          python3 -I tools/releasing/source_image.py context "$RUNNER_TEMP/amd64.json" "$RUNNER_TEMP/arm64.json" \
+            "$RUNNER_TEMP/source" --image "$IMAGE:$VERSION"
+      - name: Build the source image from nothing; it must hold that folder's files and nothing else
+        id: source
+        working-directory: repository
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.release.outputs.epoch }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          # The Dockerfile is outside the folder, so the folder alone is the build context.
+          printf 'FROM scratch\nCOPY . /source/\n' > "$RUNNER_TEMP/source.Dockerfile"
+          docker buildx build --no-cache --platform linux/amd64,linux/arm64 --provenance=false \
+            --file "$RUNNER_TEMP/source.Dockerfile" \
+            --output "type=oci,dest=$RUNNER_TEMP/source.tar,rewrite-timestamp=true" \
+            --metadata-file "$RUNNER_TEMP/source.json" "$RUNNER_TEMP/source"
+          # The index buildx built, which the push must name too: contents checks that image, every blob of it.
+          digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/source.json")"
+          grep -Eqx 'sha256:[0-9a-f]{64}' <<< "$digest"
+          python3 -I tools/releasing/source_image.py contents "$RUNNER_TEMP/source.tar" "$RUNNER_TEMP/source" \
+            --digest "$digest"
+          # The folder it holds is still the parts' sources and SOURCES.md alone, and the push builds from it.
+          python3 -I tools/releasing/source_image.py context "$RUNNER_TEMP/amd64.json" "$RUNNER_TEMP/arm64.json" \
+            "$RUNNER_TEMP/source" --image "$IMAGE:$VERSION"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Push the source image by digest, without a tag; it must be the image that was checked
+        id: source_push
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.release.outputs.epoch }}
+          CHECKED: ${{ steps.source.outputs.digest }}
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false \
+            --file "$RUNNER_TEMP/source.Dockerfile" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true" \
+            --metadata-file "$RUNNER_TEMP/source-pushed.json" "$RUNNER_TEMP/source"
+          pushed="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/source-pushed.json")"
+          grep -Eqx 'sha256:[0-9a-f]{64}' <<< "$pushed"
+          echo "pushed $pushed, checked $CHECKED"
+          test "$pushed" = "$CHECKED"
+          echo "digest=$pushed" >> "$GITHUB_OUTPUT"
       - name: Build both platforms again, from the cache, and push them by digest, without a tag
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.release.outputs.epoch }}
         with:
           context: ${{ steps.release.outputs.folder }}
           platforms: linux/amd64,linux/arm64
-          build-args: PYTHON_IMAGE=${{ steps.base.outputs.python_image }}
           provenance: false
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true
           labels: ${{ steps.labels.outputs.labels }}
           annotations: ${{ steps.labels.outputs.annotations }}
-      - name: Check that the pushed images hold the tested images' layers
+      - name: Check that the pushed image is the one built from nothing and holds the tested layers
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
+          REBUILT: ${{ steps.rebuild.outputs.digest }}
         run: |
+          echo "pushed $DIGEST, built from nothing $REBUILT"
+          test "$DIGEST" = "$REBUILT"
           for arch in amd64 arm64; do
             pushed="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format "{{json (index .Image \"linux/$arch\").RootFS.DiffIDs}}" | jq -c .)"
             tested="$(docker image inspect "agentcake-candidate:$arch" --format '{{json .RootFS.Layers}}' | jq -c .)"
@@ -233,14 +357,48 @@ jobs:
           subject-digest: ${{ needs.image.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
+      - name: Tag the source image before the image; the image is never published without its source
+        env:
+          VERSION: ${{ needs.image.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.source_digest }}
+        run: |
+          # What a tag names: nothing only when ghcr.io says it is not found; any other failure stops the step.
+          tagged() {
+            if docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' > "$RUNNER_TEMP/tagged.json" \
+                2> "$RUNNER_TEMP/tagged.err"; then
+              jq -er .digest "$RUNNER_TEMP/tagged.json"
+            elif ! grep -q ': not found$' "$RUNNER_TEMP/tagged.err"; then
+              cat "$RUNNER_TEMP/tagged.err" >&2
+              return 1
+            fi
+          }
+          # The source's tag never moves either: stop if it names another image already.
+          tag="$IMAGE:$VERSION-source"
+          tagged="$(tagged "$tag")"
+          if [ -n "$tagged" ] && [ "$tagged" != "$DIGEST" ]; then
+            echo "::error::$tag already names $tagged"
+            exit 1
+          fi
+          docker buildx imagetools create --tag "$tag" "$IMAGE@$DIGEST"
+          test "$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)" = "$DIGEST"
       - name: Tag the image, now that its provenance is signed
         env:
           VERSION: ${{ needs.image.outputs.version }}
           DIGEST: ${{ needs.image.outputs.digest }}
           TAGS: ${{ needs.image.outputs.tags }}
         run: |
+          # What a tag names: nothing only when ghcr.io says it is not found; any other failure stops the step.
+          tagged() {
+            if docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' > "$RUNNER_TEMP/tagged.json" \
+                2> "$RUNNER_TEMP/tagged.err"; then
+              jq -er .digest "$RUNNER_TEMP/tagged.json"
+            elif ! grep -q ': not found$' "$RUNNER_TEMP/tagged.err"; then
+              cat "$RUNNER_TEMP/tagged.err" >&2
+              return 1
+            fi
+          }
           # A version's tag never moves: stop if it names another image already.
-          tagged="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' 2> /dev/null | jq -r .digest || true)"
+          tagged="$(tagged "$IMAGE:$VERSION")"
           if [ -n "$tagged" ] && [ "$tagged" != "$DIGEST" ]; then
             echo "::error::$IMAGE:$VERSION already names $tagged"
             exit 1

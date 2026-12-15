@@ -1,8 +1,9 @@
 """One release, from one commit, into one folder: what `python3 -I tools/release.py build` runs.
 
 The steps: export the commit (source.py) into a scratch folder; check its lists are fresh and made by its own list
-build (bundled_lists.py), that deploy/Caddyfile trusts their Cloudflare ranges (caddyfile.py), that the WordPress
-plugin names the version being released (middleware.py), and that its cake.js is current; name README's
+build (bundled_lists.py), that deploy/Caddyfile trusts their Cloudflare ranges (caddyfile.py), that the Dockerfile
+names its base image by digest (base_image.py), that the WordPress plugin names the version being released
+(middleware.py), and that its cake.js is current; name README's
 pictures at the release's tag (readme.py); build the local pages into the package (webapp.py), copy the sites'
 middleware into it (middleware.py) and minify cake.js (cakejs.py); write the wheel, the .pyz and the release folder,
 then SHA256SUMS; look for what must never ship (scan.py). Only when all of that passed are the files moved into the
@@ -17,8 +18,8 @@ import subprocess
 import tempfile
 import zlib
 
-from tools.releasing import (archive, bundled_lists, caddyfile, cakejs, checksums, middleware, pyz, readme, scan, source,
-                             webapp, wheel)
+from tools.releasing import (archive, base_image, bundled_lists, caddyfile, cakejs, checksums, middleware, pyz, readme,
+                             scan, source, webapp, wheel)
 from tools.releasing import project as project_module
 from tools.releasing.settings import ROOT, SETTINGS_FILE, ReleaseError, load
 
@@ -67,6 +68,7 @@ def prepare(repository, commit, tree, tag, log):
     lists_age = bundled_lists.check_fresh(tree, settings, epoch)
     bundled_lists.check_recipe(tree, settings)
     caddyfile.check(tree, settings)
+    base_image.check(tree, settings)
     middleware.check_plugin_version(tree, settings, project.version)
     pinned = readme.pin_tree(tree, settings, project)
     webapp.build(tree, settings)

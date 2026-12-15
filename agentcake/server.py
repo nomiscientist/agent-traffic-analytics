@@ -4,7 +4,8 @@ serve() runs the local listener on 127.0.0.1:<port>, when public_listen is set t
 dashboard_listen and dashboard_url are set the dashboard listener in another (dashboard_server.py), the upkeep of
 the replay chunks in another (maintenance.py), and in another the daily check for the monthly update of the lists and
 the city database (updates.py, while lists_auto_update is on), which runs the update in a process of its own. Each
-request is answered by the view routes.py names for it. The local listener lets any origin post to collect (a site on
+request is answered by the view routes.py names for it, gzipped for the page's own request when it is a JSON answer
+of the API (compression.py). The local listener lets any origin post to collect (a site on
 this computer, such as a dev server on another port, sends its visits there) and to nothing else: no other answer
 carries CORS headers, so no other site's page can read the local pages' data (/api also checks Host and Origin,
 api/answers.py). The public listener answers only below path_prefix. All three read a POST's body only when one
@@ -37,27 +38,29 @@ A client has header_s to send a request's line and headers, and its body must ke
 once body_idle_s have passed; no read waits longer than wait_s, and the client must take each answer within wait_s
 (data/listener.json, from nginx's, Caddy's and Apache httpd's defaults). One that misses a deadline is dropped without
 an answer or a line in the log, as http.server drops a connection whose read timed out: a client that sent a byte now
-and then (slowloris) used to hold a thread, and its connection, for as long as it liked (slow_clients.py).
+and then (slowloris) used to hold a thread, and its connection, for as long as it liked (slow_clients.py). The public
+listener answers at most max_connections connections at once, and any more 503 with Retry-After (listener_cap.py).
 """
 import contextlib
 import functools
-import os
 import re
 import socket
-import socketserver
 import sys
 import threading
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from agentcake import __version__, addresses, digits, liveness, locks, maintenance, paths, process_memory, routes
-from agentcake import store, updates
+from agentcake import store, updates, warm
 from agentcake.api import stop as stop_api
+from agentcake.compression import compressed
 from agentcake.config import LOCAL_HOST, base_url, ensure_cfg, load_cfg
 from agentcake.datafiles import load
 from agentcake.edge_secret import srv_secret
+from agentcake.listener import Listener
+from agentcake.listener_cap import BUSY, Bounded
 from agentcake.netfacts import ranges
 from agentcake.slow_clients import Deadlines, TooSlow
 from agentcake.responses import HTML, JS, TEXT, Request, not_found
@@ -206,6 +209,8 @@ class LocalHandler(Deadlines, BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
 
     def send(self, response, cors=False):
+        api = not isinstance(self, PublicHandler) and urlsplit(self.path).path.startswith(routes.API)
+        response = compressed(response, self.headers, api)
         return self.out(response.status, response.body, response.ctype, response.headers, cors)
 
     def body_length(self, limit, cors=False):
@@ -263,8 +268,10 @@ class PublicHandler(LocalHandler):
     Nothing else: the local page (dashboard, replay, settings) is never served here. cors: collect's answer, which
     the request's own Origin may read (the module docstring says why)."""
 
-    def own_headers(self, code, ctype):
-        """no-store but on the page script (and its 304), and nosniff, on every answer."""
+    @staticmethod
+    def own_headers(code, ctype):
+        """no-store but on the page script (and its 304), and nosniff, on every answer: the 503 of a connection past
+        the cap too (PublicListener.busy_headers)."""
         return {"Cache-Control": "no-store" if code not in SCRIPT_KEPT or ctype != JS
                 else f"public, max-age={load_cfg()['public_script_cache_s']}", "X-Content-Type-Options": "nosniff"}
 
@@ -304,41 +311,12 @@ class PublicHandler(LocalHandler):
         return None
 
 
-class Listener(ThreadingHTTPServer):
-    """A listener whose close does not wait for the requests still being answered: their threads are daemon threads
-    (ThreadingHTTPServer), so a client that keeps an idle connection open cannot hold serve() up when it stops.
-    An IPv6 address (public_listen [::]:8080) gets an IPv6 socket. [::], all of this computer's addresses, takes IPv4
-    too, as 0.0.0.0 takes all of IPv4's: the socket turns IPV6_V6ONLY off, as Python's http.server does on [::]
-    (DualStackServer), Node.js's server.listen() by default (ipv6Only false) and Go's net.Listen("tcp", "[::]:8080").
-    Left alone, each system would decide: Windows takes IPv6 alone by default, Linux as net.ipv6.bindv6only says.
-    nginx's listen [::] takes IPv6 alone and wants a second listen line for IPv4, which one setting cannot give. A
-    system without dual stack takes IPv6 alone there."""
-    block_on_close = False
+class PublicListener(Bounded, Listener):
+    """Server mode's public listener: it faces the internet, so it answers at most max_connections connections at once,
+    and any more 503 (listener_cap.py)."""
 
-    def __init__(self, address, handler, bind_and_activate=True):
-        if ":" in address[0]:  # an IPv6 address; no IPv4 address or host name has a colon
-            self.address_family = socket.AF_INET6
-        super().__init__(address, handler, bind_and_activate)
-
-    def server_bind(self):
-        """http.server sets SO_REUSEADDR, so that a restart may take the port while the last run's closed connections
-        wait out TIME_WAIT. On Windows that option also lets a second socket take a port another one listens on, and two
-        AgentCakes would both run on it. There the listener binds without options, as Go's net package and libuv do:
-        Windows then refuses a second listener on the address and still lets a restart take the port. Its documentation
-        ("Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE", learn.microsoft.com) shows that a second socket fares the same
-        against a listener on one address with no option as with SO_EXCLUSIVEADDRUSE. That option would also count
-        connections in TIME_WAIT (libuv, src/win/tcp.c), so a restart soon after a request would be refused.
-        It binds as socketserver does, without http.server's naming of the server by socket.getfqdn(host), a reverse
-        lookup of the address: on GitHub's macOS machines that of 127.0.0.1 took 35 s, the first time in each process,
-        and serve answered nothing meanwhile. The name is CGI's SERVER_NAME only, which AgentCake has no use for: the
-        address names it."""
-        if os.name == "nt":
-            self.allow_reuse_address = False
-        if self.address_family == socket.AF_INET6:  # [::] takes IPv4 too (see the class); another address is its own
-            with contextlib.suppress(OSError):  # a system without dual stack: IPv6 alone
-                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[0], self.server_address[1]  # IPv6 has two more
+    def busy_headers(self):
+        return PublicHandler.own_headers(BUSY, TEXT)
 
 
 def make_listeners(c):
@@ -346,7 +324,7 @@ def make_listeners(c):
     local, public = Listener((LOCAL_HOST, c["port"]), LocalHandler), None
     if c.get("public_listen"):
         host, _, port = c["public_listen"].rpartition(":")
-        public = Listener((host.strip("[]"), int(port)), PublicHandler)
+        public = PublicListener((host.strip("[]"), int(port)), PublicHandler)
     return local, public
 
 
@@ -376,6 +354,7 @@ def _serve():
     print(text("serving", version=__version__, base=base_url(c), home=paths.home()), flush=True)
     upkeep = maintenance.start()  # sealing replay chunks, and the nightly recompression
     checks = updates.start()  # the monthly update of the lists and, on a server, the city database
+    warm.start()  # the time zones and the lists, which the first pages would otherwise wait for
     if public:
         print(text("public_listening", listen=c["public_listen"], prefix=c.get("path_prefix") or "/",
                    trust_lb=bool(c.get("trust_lb")), half="on" if srv_secret() else "off", ranges=ranges()["built"]), flush=True)

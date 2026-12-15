@@ -21,6 +21,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from agentcake import sd_notify  # noqa: E402
+from agentcake.datafiles import load  # noqa: E402
 from cake_server import AGENTCAKE, START_TIMEOUT_S, free_port, http  # noqa: E402
 
 UNIX_ONLY = "AF_UNIX datagram sockets and SIGTERM: systemd's"
@@ -82,11 +83,15 @@ class Notify(unittest.TestCase):
         said = [sock.recv(64), sock.recv(64), sock.recv(64)]
         self.assertEqual([b"READY=1", b"WATCHDOG=1", b"WATCHDOG=1"], said)
         status, _, body = http(f"http://127.0.0.1:{port}/api/health")
-        self.assertEqual({"used_bytes", "limit_bytes", "restarts", "reclaim"}, set(json.loads(body)["memory"]))
+        memory = json.loads(body)["memory"]
+        self.assertEqual({"used_bytes", "limit_bytes", "restarts", "reclaim", "hold"}, set(memory))
+        self.assertIsNone(memory["hold"])
         process.send_signal(signal.SIGTERM)
         output, _ = process.communicate(timeout=START_TIMEOUT_S)
         self.assertEqual(0, process.returncode, output)
         self.assertNotIn("Traceback", output)
+        mark = os.path.join(home, load("data/liveness.json")["loop"]["work_file"])  # restart_loop.py
+        self.assertFalse(os.path.exists(mark), "a stop of its own leaves no mark of a stop it did not record")
 
 
 if __name__ == "__main__":

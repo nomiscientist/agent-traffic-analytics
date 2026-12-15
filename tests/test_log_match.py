@@ -35,6 +35,7 @@ from agentcake.detect import webbotauth  # noqa: E402
 from log_samples import (FORMAT_OF_SAMPLE, FORMATS, LANGUAGES, LINE_WRITERS, PAGES, SIGNER_HOST, SITE_HOST,  # noqa
                          STATIC, UPLOAD, USER_AGENTS, WHOLE_SECONDS, Truth, browser_headers, published_ipv6)
 from test_webbotauth import AGENT  # noqa: E402
+import temp_folders  # noqa: E402
 
 N5_MIN = 0.95  # threshold N5: log lines matched to their visit by address hash, User-Agent and 30 s
 T0 = 1794500000000  # when the shop's hour begins (epoch ms)
@@ -207,19 +208,16 @@ class Shop(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = tempfile.mkdtemp(prefix="agentcake-log-match-")
+        cls.addClassCleanup(temp_folders.delete, cls.home)
         cls.env = mock.patch.dict(os.environ, {"CAKE_HOME": cls.home})
         cls.env.start()
+        cls.addClassCleanup(cls.env.stop)
         cls.c = config.load_cfg()
         cls.people, cls.lines = population()
         cls.shop_envelopes = {}
         con = store.db()
         store_visits(con, cls.people, cls.c)
         con.close()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.env.stop()
-        shutil.rmtree(cls.home, ignore_errors=True)
 
     def fresh_copy(self):
         folder = tempfile.mkdtemp(prefix="agentcake-log-match-copy-")

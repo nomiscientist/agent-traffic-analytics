@@ -35,6 +35,8 @@ its answer, and a POST's body is left unread:
      command ends (a password set again) while a slow body comes, or while a GET waits for its turn, acts no more.
   5. A POST's body framed by one Content-Length within public_max_body_bytes, as on the public listener, and read within
      the body's deadline (read_body, slow_clients.Deadlines).
+As on the public listener, at most max_connections connections are answered at once, and any more 503 with Retry-After
+(listener_cap.py, and DashboardListener below).
 The views are the local page's own, without its check that a request comes from this computer (answers.answered),
 which these checks take the place of, and api/login.py's. Every answer carries data/login.json's headers, an error's
 too, and those http.server writes itself (a request it cannot read; a method with no do_ method, and OPTIONS answered
@@ -52,6 +54,7 @@ from agentcake import config, dashboard_password, paths, routes, store
 from agentcake.api import answers, login
 from agentcake.config import load_cfg
 from agentcake.datafiles import load
+from agentcake.listener_cap import Bounded
 from agentcake.responses import JSON, Request, not_found
 from agentcake.server import Listener, LocalHandler
 from agentcake.wording import error_line, text
@@ -163,7 +166,15 @@ def from_dashboard(headers, url):
     return headers.get("Origin") == url
 
 
-class Listener6(Listener):
+class DashboardListener(Bounded, Listener):
+    """The dashboard listener: Caddy passes the internet's requests on to it, so it answers at most max_connections
+    connections at once, and any more 503 (listener_cap.py), which carries the security headers too."""
+
+    def busy_headers(self):
+        return {**settings()["headers"], CACHE_CONTROL: settings()["cache_control"]}
+
+
+class Listener6(DashboardListener):
     """A listener on [::1]."""
     address_family = socket.AF_INET6
 
@@ -184,7 +195,7 @@ def listener(c):
     host, _, port = listen.rpartition(":")
     host = host.strip("[]")
     try:
-        made = (Listener6 if ":" in host else Listener)((host, int(port)), DashboardHandler)
+        made = (Listener6 if ":" in host else DashboardListener)((host, int(port)), DashboardHandler)
     except OSError as error:  # the module docstring: AgentCake goes on without it
         print(text("dashboard_not_listening", listen=listen, error=error_line(error)), file=sys.stderr, flush=True)
         return None

@@ -290,7 +290,7 @@ class ErrorsOfThisComputer(Lines):
                              "last": {"at": "2026-12-06T09:30:00+00:00", "ok": False, "error": error}}
                     with self.subTest(error=error, auto=auto, failing=failing), \
                             mock.patch.object(updates, "status", lambda c, found=found: found), \
-                            mock.patch.object(geoip, "sees_addresses", lambda c: True):
+                            mock.patch.object(geoip, "looks_up_places", lambda c: True):
                         line = doctor_machine.updates_check(config.load_cfg())
                         self.assertWithinTheRule(line, f"{error}, auto {auto}, failing {failing}")
                         self.assertCut(line, error)

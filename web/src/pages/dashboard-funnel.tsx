@@ -4,11 +4,14 @@ import { FunnelResults, PathFunnel, validFunnelSteps } from "@/components/cake/p
 import { Loaded } from "@/components/cake/page-state"
 import { api, useApi } from "@/data/api"
 import type { DateRange } from "@/data/types"
+import { readRange } from "@/lib/filters"
 import { WORDS } from "@/lib/words"
 
-/** Only applied steps go in the dashboard's URL. Running the same steps again refreshes the report. */
-export function DashboardFunnel({ range }: { range: DateRange }) {
+/** Only applied steps go in the dashboard's URL. Running the same steps again refreshes the report. Its range is the
+ *  address's, as its steps are: a pick asks for its report at once, not when the dashboard's own answers are in. */
+export function DashboardFunnel() {
   const [params, setParams] = useSearchParams()
+  const range = readRange(params)
   const steps = params.getAll("step")
   const [run, setRun] = useState(0)
 

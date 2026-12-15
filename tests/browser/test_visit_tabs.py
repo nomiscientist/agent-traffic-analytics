@@ -24,6 +24,7 @@ from . import harness
 
 from agentcake import visit_verdict  # noqa: E402  (collector.py, which harness imports, puts the repository on sys.path)
 from cake_server import POLL_S, free_port  # noqa: E402  (tests/, the folder unittest discover starts in, is on sys.path)
+import temp_folders  # noqa: E402
 sys.path.insert(0, os.path.join(harness.ROOT, "tests", "site"))
 import site_server  # noqa: E402
 
@@ -41,6 +42,7 @@ class TabsOfOneBrowser(unittest.TestCase):
         if lacking:
             raise unittest.SkipTest("browser tests need " + "; ".join(lacking))
         cls.home = tempfile.mkdtemp(prefix="agentcake-tabs-")
+        cls.addClassCleanup(shutil.rmtree, cls.home, True)  # also after a failed setUpClass or tearDownClass
         cls.env = dict(os.environ, CAKE_HOME=cls.home)
         cls.env.pop("CAKE_PORT", None)
         port = free_port()
@@ -51,6 +53,9 @@ class TabsOfOneBrowser(unittest.TestCase):
                            capture_output=True)
         cls.server = subprocess.Popen(AGENTCAKE + ["serve"], env=cls.env, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
+        temp_folders.started(cls.server)  # one still running when the run ends fails it (tests/temp_folders.py)
+        cls.addClassCleanup(cls.server.wait)  # cleanups run last added first: after the kill below
+        cls.addClassCleanup(cls.server.kill)  # a serve tearDownClass did not stop in time is not left running
         cls.site = None
         try:
             cls.wait_until_up()
@@ -72,7 +77,6 @@ class TabsOfOneBrowser(unittest.TestCase):
             cls.site.server_close()
         cls.server.terminate()
         cls.server.wait(5)
-        shutil.rmtree(cls.home, ignore_errors=True)
 
     @classmethod
     def wait_until_up(cls):

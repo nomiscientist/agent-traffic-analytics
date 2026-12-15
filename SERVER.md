@@ -121,10 +121,10 @@ sed -i 's/^cake\.example\.com {/cake.<your-domain> {/' deploy/Caddyfile
 ```
 
 Make sure that the check prints `OK`. The release folder contains `docker-compose.yml`, `Dockerfile`, `deploy/Caddyfile`,
-`deploy/cake.service`, and the wheel in `dist/`.
+`deploy/compose.caddyfile`, `deploy/cake.service`, and the wheel in `dist/`.
 
-The last command replaces `cake.example.com` in `deploy/Caddyfile` with your subdomain. With this file, Caddy does the
-following:
+The last command replaces `cake.example.com` in `deploy/Caddyfile` with your subdomain. With this file, and the global
+options in `deploy/compose.caddyfile`, Caddy does the following:
 
 - Caddy obtains an HTTPS certificate for your subdomain from Let's Encrypt and renews the certificate before it expires.
 - Caddy forwards `/cake/cake.js` and `/cake/collect` to AgentCake at `127.0.0.1:8080`.
@@ -133,8 +133,10 @@ following:
 - Caddy removes any other `X-Cake-` header from visitor requests.
 - Caddy forwards the original `Host`, `User-Agent`, and `Accept-Language` headers, which AgentCake checks.
 - Over HTTP/1.1 and HTTP/2, Caddy closes the connection when a client takes more than a minute to send a request's
-  headers or its body.
-- Over HTTP/1.1 and HTTP/2, Caddy closes a connection that stays idle for 5 minutes.
+  headers.
+- Over any protocol, Caddy closes the connection when a client takes more than a minute to send a request's body.
+- Over any protocol, Caddy closes a connection that stays idle for 5 minutes.
+- Caddy reads each upload whole before it forwards it, so a slow upload doesn't hold a connection to AgentCake.
 - Over any protocol, AgentCake itself drops a request that arrives too slowly. It allows a minute for the request's
   headers. It allows a minute for the body, plus a second for every 500 bytes that arrive.
 
@@ -211,6 +213,8 @@ Run doctor on the server to test the full setup. Doctor shows one line for each 
 - AgentCake receives each visitor's real IP address.
 - The subdomain doesn't open the dashboard.
 - AgentCake's memory is well under its limit, and AgentCake hasn't restarted itself lately. See [Memory](#memory).
+- AgentCake could classify every session. This line shows only as a WARN, when judging some sessions stopped
+  AgentCake again and again. See [Memory](#memory).
 
 Each line shows PASS, WARN, FAIL, or SKIP. A FAIL line also explains how to fix the problem.
 
@@ -250,10 +254,29 @@ release. The `docker-compose.yml` of each release names that release's version. 
 it never changes.
 
 GitHub builds the image from the release folder's `Dockerfile` and the wheel in its `dist/`, after it checks both
-against the release's `SHA256SUMS`. Before it publishes the image, it runs the image on both platforms. It also checks
-that the image holds every file of the wheel with the wheel's bytes. Only `RECORD`, the wheel's list of its files, is
-different, because pip writes it again when it installs the wheel. GitHub also signs a record of how it built the
-image, its build provenance.
+against the release's `SHA256SUMS`. Built the way GitHub builds it, a release folder always gives the same image, bit
+for bit. The `Dockerfile` names its base image, `python:3.14-slim`, by its digest. The build gives the image, and every
+file it adds, the release's time; the base image's files keep their own.
+
+Before GitHub publishes the image, it runs the image on both platforms. It also checks that the image holds every file
+of the wheel with the wheel's bytes. Only `RECORD`, the wheel's list of its files, is different, because pip writes it
+again when it installs the wheel. GitHub then builds the image a second time, from nothing, and publishes the image
+only if both builds have the same digest. GitHub also signs a record of how it built the image, its build provenance.
+
+From 0.6.7 on, each release also publishes the source code of the image's parts whose licences require it, such as the
+GPL and the LGPL. It's the image `ghcr.io/tartini-ai/agentcake:<version>-source`. Its folder `/source` holds the source of each of
+those Debian packages, at the version in the image, and the source of the image's Python. The file `SOURCES.md` in
+that folder lists each file with its SHA-256 hash and the address that it came from. GitHub checks each file against
+its hash before it publishes the image. To copy the folder to a computer with Docker, run these commands. The download
+is a few hundred MB. The image holds only files, so `none` stands in for the command that `docker create` asks for.
+Nothing runs. The last command removes the image once the folder is copied.
+
+```sh
+docker create --name agentcake-source ghcr.io/tartini-ai/agentcake:<version>-source none
+docker cp agentcake-source:/source agentcake-<version>-source
+docker rm agentcake-source
+docker image rm ghcr.io/tartini-ai/agentcake:<version>-source
+```
 
 To check the image that your server runs:
 
@@ -293,22 +316,63 @@ docker compose build
 ```
 
 Docker Compose then uses this image and doesn't download one. The build uses only the `Dockerfile` and the wheel in
-`dist/`, and Docker downloads the base image, `python:3.14-slim`, from Docker Hub. An image that you build has a digest
-of its own, so the provenance check doesn't apply to it; check the release archive against `SHA256SUMS` instead, as in
-[step 3](#3-copy-the-release-to-the-server). When you upgrade, build the new release's image the same way, in place of
-`docker compose pull`, which would replace it with the published one.
+`dist/`, and Docker downloads the base image that the `Dockerfile` names by its digest from Docker Hub: the one that
+the release was tested with, on whatever day you build. Fixes that Debian and Python publish later come with a new
+AgentCake release. This image has a digest of its own, because it carries the time when you built it and none of the
+published image's labels. So the provenance check doesn't apply to it; check the release archive against `SHA256SUMS`
+instead, as in [step 3](#3-copy-the-release-to-the-server). When you upgrade, build the new release's image the same
+way, in place of `docker compose pull`, which would replace it with the published one.
+
+To check that the image your server runs is the one that the release folder builds, build the image again as GitHub
+builds it, and compare the digests. The commands below are for a 64-bit x86 server; on a 64-bit Arm server, write
+`linux/arm64` wherever they say `linux/amd64`. In the release folder:
+
+1. Print the digest for each platform of the image that your server runs, and its labels. Replace `<digest>` with the
+   digest that step 1 of the check above printed after `ghcr.io/tartini-ai/agentcake@sha256:`. If your server built
+   its image itself, write `:<version>` in place of `@sha256:<digest>`, to check the published image instead.
+
+   ```sh
+   docker buildx imagetools inspect ghcr.io/tartini-ai/agentcake@sha256:<digest>
+   docker buildx imagetools inspect ghcr.io/tartini-ai/agentcake@sha256:<digest> \
+     --format '{{json (index .Image "linux/amd64").Config.Labels}}'
+   ```
+
+   The first command lists a manifest for each platform. The digest is at the end of the `Name:` line above
+   `Platform: linux/amd64`. The second command prints the image's labels, such as the release's commit in
+   `org.opencontainers.image.revision`.
+
+2. Build the image with the BuildKit version that GitHub uses, the release's time, and the same labels. Replace
+   `<commit>` with the commit from step 1.
+
+   ```sh
+   docker buildx create --name agentcake-rebuild --driver docker-container \
+     --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+   SOURCE_DATE_EPOCH="$(stat -c %Y Dockerfile)" docker buildx build --builder agentcake-rebuild --no-cache \
+     --platform linux/amd64 --provenance=false \
+     --label org.opencontainers.image.source=https://github.com/tartini-ai/agent-traffic-analytics \
+     --label org.opencontainers.image.version=<version> --label org.opencontainers.image.revision=<commit> \
+     --label org.opencontainers.image.licenses=MIT \
+     --output type=oci,dest=/tmp/agentcake-rebuild.tar,rewrite-timestamp=true \
+     --metadata-file /tmp/agentcake-rebuild.json .
+   grep containerimage.digest /tmp/agentcake-rebuild.json
+   docker buildx rm agentcake-rebuild
+   ```
+
+   `stat` reads the time of the `Dockerfile`, which `tar` set to the release's time when it unpacked the archive in
+   [step 3](#3-copy-the-release-to-the-server). The check passes when `grep` prints the digest from step 1. Then
+   delete the two files in `/tmp`.
 
 ## Install with systemd
 
 On a small Linux server, you can use systemd instead of Docker to save memory. AgentCake runs as one systemd
 service with the system's `python3`, and Caddy runs as another service.
 
-You need systemd, `python3` 3.11 or newer, and Caddy 2.8 or newer. Debian 12 has Python 3.11, and Debian 13 has 3.13.
-The server doesn't need pip.
+You need systemd, `python3` 3.11 or newer, and Caddy 2.11.6 or newer. Debian 12 has Python 3.11, and Debian 13 has 3.13.
+The server doesn't need pip. Caddy 2.11.6 and newer close an upload that sends nothing for a minute, over HTTP/3 too.
+An older Caddy keeps such an upload, and up to 1 MB of it in its memory, for as long as its client stays connected.
 
-Debian 12 and 13 include Caddy 2.6.2, which doesn't support `deploy/Caddyfile`. Install the official Caddy package by
-following [Caddy's guide](https://caddyserver.com/docs/install#debian-ubuntu-raspbian). On Debian 13, you can also use
-the package in trixie-backports.
+Debian 12 and 13 include Caddy 2.6.2, and Debian 13's trixie-backports has 2.11.2. Both are older than 2.11.6. Install
+the official Caddy package by following [Caddy's guide](https://caddyserver.com/docs/install#debian-ubuntu-raspbian).
 
 The systemd service is named `cake.service` and runs as the user `cake`. The service stores its data in
 `/var/lib/cake`.
@@ -343,14 +407,13 @@ curl -s --retry 5 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/cake
 caddy version
 ```
 
-Make sure that `healthz` returns `ok` and that `caddy version` shows v2.8 or newer.
+Make sure that `healthz` returns `ok` and that `caddy version` shows v2.11.6 or newer.
 
 Then add AgentCake's site to Caddy. Your Caddyfile, `/etc/caddy/Caddyfile`, keeps what it has. These commands save a
-copy of it, put AgentCake's Caddyfile next to it as `agentcake.caddyfile`, and add a line at its top that imports that
+copy of it, put AgentCake's Caddyfile next to it as `agentcake.caddyfile`, and add a line at its end that imports that
 file. The last one checks the result as the user `caddy`, which runs Caddy. Run them only once: a second run adds the
-line again, and replaces the copy with the changed file. AgentCake's file begins with global options: a `servers` block
-that makes Caddy trust Cloudflare's proxy for a visitor's address. It applies to every site of this Caddy, your own
-sites too.
+line again, and replaces the copy with the changed file. AgentCake's file holds its sites only, and no global options:
+it changes nothing for your other sites.
 
 If your Caddyfile imports files by a pattern that matches `/etc/caddy/agentcake.caddyfile`, such as
 `import *.caddyfile`, leave out the `sed` command: that pattern already imports AgentCake's file. A pattern for
@@ -359,7 +422,7 @@ another folder, such as `import sites-enabled/*`, doesn't.
 ```sh
 sudo cp -p /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-agentcake-$(date +%F)
 sudo install -m 644 deploy/Caddyfile /etc/caddy/agentcake.caddyfile
-sudo sed -i '1i import agentcake.caddyfile' /etc/caddy/Caddyfile
+sudo sed -i '$a import agentcake.caddyfile' /etc/caddy/Caddyfile
 sudo -u caddy caddy validate --config /etc/caddy/Caddyfile
 ```
 
@@ -371,19 +434,22 @@ sudo systemctl reload caddy
 
 If it prints an error instead, Caddy keeps running with its current settings. Put your Caddyfile back from the copy,
 such as with `sudo cp -p /etc/caddy/Caddyfile.before-agentcake-2026-12-05 /etc/caddy/Caddyfile`. Then fix what the
-error names. The most common one is
-`server block without any key is global configuration, and if used, it must be first`. It means that something comes
-before AgentCake's global options: your Caddyfile's own, a block in braces at its top, with no site name before it,
-such as one that sets `email`, or a site above the pattern that imports AgentCake's file. Caddy accepts global options
-only as the first block of a Caddyfile, and AgentCake's file begins with its own. In `/etc/caddy/agentcake.caddyfile`,
-move its `servers` block into your global options, or, if your Caddyfile has none, into a new pair of braces at its
-top. If your global options already have a `servers` block, delete AgentCake's instead, and keep AgentCake's DNS record
-set to DNS only. Either way, then delete the pair of braces that held it, now empty.
+error names, such as a site of your own with the name of AgentCake's, and run the commands again. If your global
+options turn off Caddy's admin endpoint with `admin off`, a reload can't reach Caddy: run `sudo systemctl restart caddy`
+instead.
 
-Then add the import line once: after your global options if your Caddyfile has them, or else at its top with the `sed`
-command. With a pattern that imports AgentCake's file, add none. Run the `caddy validate` command again, and reload
-Caddy once it prints `Valid configuration`. If your global options turn off Caddy's admin endpoint with `admin off`, a
-reload can't reach Caddy: run `sudo systemctl restart caddy` instead.
+Global options apply to every site of the same Caddy, so AgentCake's file has none, and your Caddy keeps its own. With
+Docker Compose, AgentCake's own Caddy has three, in `deploy/compose.caddyfile`. Add one to your global options, in a
+`timeouts` block of their `servers` block, only if you want it for all your sites:
+
+- `read_header 1m`: Caddy closes a connection whose request headers take more than a minute to arrive, over HTTP/1.1
+  and HTTP/2. This is Caddy's default.
+- `read_body 1m`: Caddy cuts off a request whose body, such as an upload, takes more than a minute in all. Without it,
+  a client that keeps sending a byte a minute keeps its upload in Caddy's memory, up to 1 MB on AgentCake's site, for
+  as long as it goes on. Many such clients can use up the server's memory. Add it, even if this Caddy serves AgentCake
+  alone. If a site of yours takes requests whose body can last more than a minute, such as large uploads or streams,
+  set it to the longest time those requests need instead.
+- `idle 5m`: Caddy closes a connection that waits 5 minutes for its next request. This is Caddy's default.
 
 If you decide not to add AgentCake's site, delete `/etc/caddy/agentcake.caddyfile` after you put your Caddyfile back:
 a pattern such as `*.caddyfile` would still import it.
@@ -506,9 +572,10 @@ site.
 
 ### Sites behind Cloudflare's proxy
 
-You can turn on Cloudflare's proxy (orange cloud) for the AgentCake record. `deploy/Caddyfile` trusts Cloudflare's published
-IP address ranges, and each release includes the current list. Caddy reads each visitor's IP address
-from `CF-Connecting-IP`.
+You can turn on Cloudflare's proxy (orange cloud) for the AgentCake record. For a request from Cloudflare's published
+IP address ranges, AgentCake's site in `deploy/Caddyfile` reads the visitor's IP address from `CF-Connecting-IP`. Each
+release includes the current list. Other sites of the same Caddy don't read that header unless their own settings say
+so.
 
 Set Cloudflare's SSL/TLS encryption mode to Full (strict).
 
@@ -543,6 +610,19 @@ else:
 - Limits, all of them settings: a POST over 1 MB is refused (413) before its body is read (`public_max_body_bytes`); a
   session keeps at most 200,000 replay events (`max_events_per_session`); a session is judged at most every 15 s while
   its visits arrive (`public_judge_interval_ms`), and again when you open the dashboard, the sessions or its replay.
+- The public listener answers at most 64 connections at once. It answers any more with status 503 and
+  `Retry-After: 5`, and the page script sends that upload again later. The dashboard listener has the same limit.
+- A client that sends its request slowly is cut off after 3 minutes at most: 1 for its headers and 2 for its upload.
+  Behind Caddy or nginx, a slow upload doesn't hold one of these connections at all. With `deploy/Caddyfile`, Caddy
+  reads each upload whole, up to 1 MB, before it forwards it (`request_buffers`). nginx does so by default
+  (`proxy_request_buffering`). If you use another proxy, check that it does the same. If you raise
+  `public_max_body_bytes`, raise each `request_buffers` line in the Caddyfile to match.
+- Caddy keeps each upload in its memory while it reads it, up to 1 MB. Caddy 2.11.6 and newer close an upload that
+  sends nothing for a minute, over HTTP/1.1, HTTP/2 and HTTP/3 alike. With Docker Compose, Caddy also closes one that
+  takes more than a minute in all (`read_body` in `deploy/compose.caddyfile`). With your own Caddy, that limit is one of
+  its global options, which apply to every site of the Caddy: see [Install with systemd](#install-with-systemd).
+- AgentCake doesn't limit how many requests one client sends. If you want per-client rate limits, set them in the
+  reverse proxy in front of AgentCake. Caddy has no rate limit built in; nginx has `limit_req` and `limit_conn`.
 
 ## The dashboard
 
@@ -615,8 +695,9 @@ To turn it on, follow these steps. Run steps 2 to 6 on the server, in the releas
 
 1. Add a DNS record for the dashboard's name, such as `agentcake`, with the same address as the record for your
    subdomain, such as `cake`. On Cloudflare, set it to DNS only. Otherwise, Cloudflare can read the dashboard and its
-   password. With an sslip.io name, such as `agentcake.203-0-113-10.sslip.io`, skip this step. Before you use one, read
-   its risks in [Sites without their own domain](#sites-without-their-own-domain).
+   password. Behind Cloudflare's proxy, the dashboard would also count failed login attempts by Cloudflare's
+   addresses, not by each visitor's. With an sslip.io name, such as `agentcake.203-0-113-10.sslip.io`, skip this
+   step. Before you use one, read its risks in [Sites without their own domain](#sites-without-their-own-domain).
 2. Add the dashboard's name to `deploy/Caddyfile`, and turn on its block:
 
    ```sh
@@ -929,6 +1010,9 @@ location ~ ^/cake/(cake\.js|collect)$ {
 }
 ```
 
+nginx reads each upload whole before it forwards it (`proxy_request_buffering`, on by default), so a slow upload
+doesn't hold a connection to AgentCake. Keep that setting on.
+
 If nginx receives requests directly from visitors, `$remote_addr` contains each visitor's IP address. If a CDN or
 another proxy is in front of nginx, `$remote_addr` contains the address of that proxy. In this case, make these changes:
 
@@ -1165,7 +1249,8 @@ How it works:
 ## Location: country, region and city
 
 AgentCake looks up each visitor's country, region, and city on your server, based on the visitor's IP address. It uses
-DB-IP's free IP to City Lite database, which is available under the Creative Commons Attribution 4.0 license.
+DB-IP's free IP to City Lite database, which is available under the Creative Commons Attribution 4.0 license. On
+Windows, AgentCake doesn't support server mode, download the database, or look up locations.
 
 DB-IP publishes a new database on the first day of each month. The download is about 86 MB. On the server, the converted
 database takes about 110 MB.
@@ -1180,7 +1265,10 @@ agentcake lists update
 By default, AgentCake checks for updates 1 to 15 minutes after it starts, and then once a day. On both setup options,
 AgentCake downloads the newest database once a month. It saves the database in the `geo/` folder inside the data folder.
 
-If a download fails, AgentCake keeps using the current database and tries again the next day.
+If a download fails, AgentCake keeps using the current database and tries again the next day. Until the first
+download succeeds, AgentCake tries again sooner: after 5 minutes, then twice as long after each failure, up to 6
+hours. Each wait counts from the end of the failed try. `agentcake doctor` and the settings page warn about them
+only once these tries have failed for 20 hours.
 
 AgentCake uses the new database starting with the next visit. You don't need to restart AgentCake.
 
@@ -1217,6 +1305,7 @@ computer. It is the only place AgentCake writes: the service may write nowhere e
 | `config.json`, `config.lock` | the settings. The lock file keeps two changes to the settings from overwriting each other. |
 | `owner.lock` | Held by the one AgentCake process that uses the data folder: the server while it runs, or a command that writes the folder itself (`agentcake delete` when AgentCake is not running, `agentcake migrate`, and any command while it upgrades a database an older AgentCake made). It holds that process's id. Another process waits a few seconds for it, then says which process holds it. |
 | `cake.db` | the database (SQLite in WAL mode, with `cake.db-wal` and `cake.db-shm` beside it): sessions, classifications, events, the index of the replay chunks, the server middleware's tokens, and, after you delete sessions, the ids of those sessions and their tab sessions until AgentCake has removed those sessions from `backups/` and the lines that name them from `cake.log` |
+| `judging.json` | Which sessions AgentCake is judging, and the sessions it set aside because judging them stopped it again and again. See [Memory](#memory). |
 | `replays/` | replays as compressed 10-second chunks, appended to `replays/<date>/<hour>.bin` (UTC) |
 | `backups/` | copies of `cake.db`: the one `agentcake migrate` makes before it changes anything, and the one AgentCake makes after an upgrade from a version before 0.6.2, before it joins older sessions' tabs into sessions. They are not counted in the disk budget and are not deleted by age: delete them once you no longer need them. Both **Delete session** on the replay page and `agentcake delete` remove a session's data from these backups too. If the replay page warns that cleanup is incomplete, choose **Delete session** again before you leave the page. If the command reports a cleanup problem, follow its message and run the same command again. |
 | `srv_secret` | the server middleware's secret, readable by its owner only |
@@ -1225,6 +1314,7 @@ computer. It is the only place AgentCake writes: the service may write nowhere e
 | `geo/` | On a server, this folder contains the city database (DB-IP's IP to City Lite) and its notice. The monthly update and `agentcake lists update` download these files. |
 | `updates.json`, `updates.lock` | When the lists and the city database were last updated, and whether the update succeeded. The lock file keeps two updates from running at the same time. |
 | `restarts.json` | On a server, the last 20 times AgentCake restarted itself, and why. See [Memory](#memory). |
+| `work.json` | On a server, only during the first 10 minutes of AgentCake's background work after it starts. See [Memory](#memory). |
 
 ## Disk budget
 
@@ -1262,7 +1352,8 @@ Docker images, and the city database. Back up to a snapshot or another disk, not
 
 On a server, AgentCake runs as one process under a memory limit: 600 MB in `deploy/cake.service` (`MemoryMax`) and in
 `docker-compose.yml` (`mem_limit`), for a server with 1 GB. The limit also covers the process that AgentCake starts for
-the monthly update.
+the monthly update. Caddy runs outside it: Caddy keeps each upload in its memory while it reads it, up to 1 MB each,
+for a minute at most with Docker Compose.
 
 At the limit, Linux first takes back the pages of the files that AgentCake reads, such as its own code and the
 database, and moves other memory to swap if the server has any. It reads them back when they're needed, over and
@@ -1284,6 +1375,15 @@ Neither systemd nor Docker restarts a process that runs. So AgentCake watches it
   Started any other way, AgentCake stays stopped.
 - Meanwhile, a page that loaded AgentCake's script keeps a limited amount of what it couldn't send. It sends that once
   AgentCake runs again, if the visitor still has a page of your website open in the same tab.
+- systemd and Docker start AgentCake again however often it stops. If AgentCake stops 3 times in a row within 10
+  minutes of starting its background work, such as judging sessions, it holds that work back at the next start. The
+  hold lasts 10 minutes at first. After each further quick stop, it lasts twice as long, up to 6 hours. During the
+  hold, AgentCake keeps recording visits.
+- A stop that AgentCake can't record itself counts too, such as when Linux or systemd's watchdog ends it. During the
+  first 10 minutes of its background work, AgentCake keeps the file `work.json` in the data folder. If that file is
+  still there at the next start, the stop that left it counts as a restart.
+- Once that work runs for 10 minutes, the count starts again. Raising the memory limit ends the hold, and the count
+  starts again.
 
 With `deploy/cake.service`, systemd watches too (`Type=notify`, `WatchdogSec=120`). AgentCake tells systemd when it's
 ready, and then every 10 seconds while its listeners answer. If it stops telling systemd for 2 minutes, systemd ends it
@@ -1296,14 +1396,35 @@ arenas for it, as `MALLOC_ARENA_MAX=2` does. Huge pages back memory in 2 MB bloc
 of a block. Each arena keeps the memory freed in it for later.
 
 `agentcake doctor` shows how much memory AgentCake uses and the limit. It warns when AgentCake uses 60% of the limit,
-or restarted itself in the last 7 days. To see the restarts that AgentCake made itself, run
-`journalctl -u cake | grep "started again"`, or `docker compose logs agentcake | grep "started again"`. When systemd's
-watchdog ends AgentCake, the journal says `Watchdog timeout` instead.
+restarted itself in the last 7 days, or holds its background work back, and then says until when. To see the restarts
+that AgentCake made itself, run `journalctl -u cake | grep "started again"`, or
+`docker compose logs agentcake | grep "started again"`. When systemd's watchdog ends AgentCake, the journal says
+`Watchdog timeout` instead.
 
-Judging a session takes memory in proportion to its records: about 280 MB for a session with 100,000 records in each
-stream, and about 580 MB for a session at the default `max_events_per_session`, 200,000 records in each stream. So on
-a server whose memory limit is under about 1 GB, judging a session near the default can reach the restart at 80%. To
-avoid that, lower `max_events_per_session`, for example to 100,000, as [Settings](#settings) says.
+Judging a session takes memory in proportion to what AgentCake reads of it. The default `max_events_per_session`
+keeps at most 200,000 records in each of a session's streams: input records, replay events and signals. For a session
+with that many in each, AgentCake used about 340 MB at most, the whole process, while it judged the session and
+answered the dashboard. For a replay alone of 200,000 events, with or without 200,000 signals, it used about 360 MB.
+Both stay under the restart at 80% of the default limit, 480 MB. Under a lower limit, lower `max_events_per_session`
+to match, as [Settings](#settings) says.
+
+A session can still need more memory than the limit allows, such as a replay of 200,000 events that each hold 10
+pointer positions. When judging one session stops AgentCake 2 times in a row, AgentCake sets that session aside. After
+the first stop, AgentCake waits 10 minutes before it judges that session again, so that a stop with another cause
+doesn't count twice by chance. A stop counts when AgentCake restarts itself for its memory or for a listener that
+stopped answering. On Linux, a stop that AgentCake couldn't record counts too, such as Linux ending it at its memory
+limit. A stop of your own, such as `agentcake stop` or a restart of the service, doesn't count.
+
+- The session keeps the classification it had. If it had none, the dashboard counts it as human, with the Limited
+  evidence tag.
+- When the session gets new data, AgentCake tries again once 10 minutes have passed since it set the session aside.
+  Each time it sets the same session aside again, it waits twice as long, up to 6 hours.
+- If the stops came at the memory limit, AgentCake tries again when it starts with a limit at least 10% higher.
+- AgentCake also tries again after an upgrade that changes how it classifies sessions.
+- The log names the session. `agentcake doctor` warns how many sessions are set aside, and how many of them at the
+  memory limit.
+- AgentCake keeps the file `judging.json` in the data folder. It says which sessions AgentCake is judging, so that a
+  stop that AgentCake can't record counts too.
 
 On a server with more memory, raise the limit:
 
@@ -1359,9 +1480,11 @@ A coding agent upgrades AgentCake as [`INSTALL.md`](INSTALL.md) says, from its
 Before you upgrade, back up your data and check the new release against the new `SHA256SUMS`.
 
 With Docker Compose, unpack the new release into a separate folder next to the current one. Then add your subdomain to
-its `deploy/Caddyfile`, as in step 3. If you open the dashboard at a web address, also turn on the dashboard's block
-in that file, with the `sed` command in [At a web address](#at-a-web-address). In the new folder, download the new
-images while the old containers keep running:
+its `deploy/Caddyfile`, with the `sed` command in [Copy the release to the server](#3-copy-the-release-to-the-server).
+Use the new file, not a copy of your old one: Compose's Caddy doesn't start with a file from before 0.6.7, whose global
+options would come after those of `deploy/compose.caddyfile`. If you open the dashboard at a web address, also turn on
+the dashboard's block in that file, with the `sed` command in [At a web address](#at-a-web-address). In the new folder,
+download the new images while the old containers keep running:
 
 ```sh
 docker compose pull
@@ -1419,17 +1542,67 @@ Then start the service:
 sudo systemctl start cake
 ```
 
-If you use Caddy, and the new `deploy/Caddyfile` is different, update AgentCake's site in Caddy:
+If you use Caddy, and the new `deploy/Caddyfile` is different, update AgentCake's site in Caddy.
 
-- Add your subdomain to the new file. If you open the dashboard at a web address, also turn on the dashboard's block in
-  that file, with the `sed` command in [At a web address](#at-a-web-address). If you moved its `servers` block into your
-  own global options, change the lines that came from it to match the new file's, and delete the block from the new
-  file. If you deleted it, delete it from the new file too. Then install the new file again as
-  `/etc/caddy/agentcake.caddyfile`.
-- Older releases installed AgentCake's Caddyfile as `/etc/caddy/Caddyfile` itself. If yours is that file and you
-  changed nothing in it but the subdomain, add your subdomain to the new file and install it there instead. If you
-  added other sites or options to it, change AgentCake's site and the lines of its `servers` block in it to match the
-  new file.
+Before 0.6.7, AgentCake's file began with global options: a `servers` block that applied to every site of your Caddy.
+It cut off an upload that took more than a minute in all. It also made Caddy take a visitor's address from
+`CF-Connecting-IP` for a request from Cloudflare's ranges. The new file has no global options. Unless you keep their
+lines in your own global options, as step 2 says, installing it changes two things:
+
+- An upload to any site of this Caddy, AgentCake's too, is no longer cut off after a minute in all. Caddy 2.11.6 and
+  newer still close one that sends nothing for a minute.
+- On your own sites behind Cloudflare's proxy, Caddy's logs and the `X-Forwarded-For` header their apps receive name
+  Cloudflare's address in place of the visitor's. AgentCake's own site reads Cloudflare's header itself, and needs
+  none of the Cloudflare lines.
+
+1. Run `caddy version`. If it shows a version older than v2.11.6, upgrade Caddy first. Debian's own packages are older,
+   and so is the 2.11.2 of Debian 13's trixie-backports, which 0.6.6 suggested: `apt upgrade` keeps either. Install
+   Caddy from Caddy's own package repository, as
+   [Caddy's guide](https://caddyserver.com/docs/install#debian-ubuntu-raspbian) says. An older Caddy keeps an upload
+   that sends nothing, and up to 1 MB of it in its memory, for as long as its client stays connected.
+2. Before you install the new file, add `read_body 1m` to your own global options, as in the block below. It keeps
+   the 1-minute upload limit, on AgentCake's site as on yours, so add it even if this Caddy serves AgentCake alone. If
+   a site of yours takes requests whose body can last more than a minute, such as large uploads or streams, set it to
+   the longest time those requests need instead.
+
+   Does this Caddy also serve your own sites? If any of them is behind Cloudflare's proxy, also add the
+   `trusted_proxies` line, `trusted_proxies_strict` and `client_ip_headers CF-Connecting-IP`: they keep the visitors'
+   addresses on those sites. Copy them from the `servers` block at the top of your current
+   `/etc/caddy/agentcake.caddyfile`. Releases don't update these lines in your global options. Cloudflare lists its
+   current ranges at <https://www.cloudflare.com/ips/>.
+
+   Your global options are the block in braces at the very top of `/etc/caddy/Caddyfile`, with no site name before
+   it. If it has none, add one there, above the `import` line. Leave out the last three lines of the `servers` block
+   if none of your sites is behind Cloudflare's proxy:
+
+   ```
+   {
+   	servers {
+   		timeouts {
+   			read_body 1m
+   		}
+   		trusted_proxies static <the ranges of that line in your current file>
+   		trusted_proxies_strict
+   		client_ip_headers CF-Connecting-IP
+   	}
+   }
+   ```
+
+   Until step 3 installs the new file, Caddy can't load your Caddyfile with that block: the old file still begins with
+   global options of its own. Check and reload Caddy only after step 3, as below.
+
+   If you moved AgentCake's `servers` block into your global options when you installed it, its lines are there
+   already, and stay: delete those you don't want.
+3. Add your subdomain to the new file, with the `sed` command in
+   [Copy the release to the server](#3-copy-the-release-to-the-server). If you open the dashboard at a web address,
+   also turn on the dashboard's block in that file, with the `sed` command in [At a web address](#at-a-web-address).
+   Then install the new file again as `/etc/caddy/agentcake.caddyfile`.
+
+Older releases installed AgentCake's Caddyfile as `/etc/caddy/Caddyfile` itself. If yours is that file and you changed
+nothing in it but the subdomain, that Caddy serves AgentCake alone: add your subdomain to the new file, install it as
+`/etc/caddy/agentcake.caddyfile`, and install `deploy/compose.caddyfile` as `/etc/caddy/Caddyfile`, the two files that
+Docker Compose's Caddy has. If you added other sites or options to it, change AgentCake's site in it to match the new
+file, and keep or delete the lines of its `servers` block as step 2 says.
 
 Then check the result with `sudo -u caddy caddy validate --config /etc/caddy/Caddyfile`. Once it prints
 `Valid configuration`, run `sudo systemctl reload caddy`, or `sudo systemctl restart caddy` if your global options have
@@ -1439,12 +1612,19 @@ A newer AgentCake brings an older database up to date when it opens it. The way 
 with the backup, not the previous program alone. Restore the backup before the previous program starts, as
 [Backups](#backups) says.
 
-- With systemd, stop the service, and restore the backup. Then put the previous program back: move `/opt/cake/app`
-  aside and `/opt/cake/app-<old version>` back to its place, or install the previous wheel in the virtual environment.
-  If you installed the new `deploy/cake.service`, install the previous one again, and run
-  `sudo systemctl daemon-reload`. Then start the service. If you updated AgentCake's site or its `servers` lines in
-  Caddy, make them match the previous release's `deploy/Caddyfile` again, and then check Caddy and reload it, or
-  restart it, as after the upgrade.
+Back from 0.6.7 to 0.6.6, you don't need to restore the backup: 0.6.6 opens the database as 0.6.7 left it, with the
+visits recorded since, and classifies the sessions again. As it does, it needs as much memory as it always did: a long
+session, such as one recorded while 0.6.7 ran, can make it restart again and again. With systemd, also leave Caddy as it
+is: 0.6.6 works behind 0.6.7's site, and 0.6.6's `deploy/Caddyfile` begins with global options, which Caddy can't load
+after those at the top of `/etc/caddy/Caddyfile`.
+
+- With systemd, stop the service, and restore the backup. Then put the previous program back: move `/opt/cake/app` aside
+  and `/opt/cake/app-<old version>` back to its place, or install the previous wheel in the virtual environment. If you
+  installed the new `deploy/cake.service`, install the previous one again, and run `sudo systemctl daemon-reload`. Then
+  start the service. If you updated AgentCake's site or its `servers` lines in Caddy, make them match the previous
+  release's `deploy/Caddyfile` again, moving any global options at the top of that file into your own, and then check
+  Caddy and reload it, or restart it, as after the upgrade. Each file before 0.6.7 begins with such options, a `servers`
+  block, which Caddy can't load after those at the top of `/etc/caddy/Caddyfile`.
 - With Docker Compose, the previous program is the previous release folder, which names its own image. Run
   `docker compose down` in the new folder, and restore the backup. Then, in the previous folder, run
   `docker compose up -d`, or `docker compose up -d agentcake` with the path option. A release before 0.6.6 builds its

@@ -90,6 +90,9 @@ def running(c=None):
     try:
         with DIRECT.open(base_url(c) + "/api/health", timeout=c["health_timeout_s"]) as r:
             return local_answers.read(r)
+    except urllib.error.HTTPError as error:  # an error answer or a redirect: no cake's health, its body not read
+        error.close()
+        return None
     except Exception:
         return None
 

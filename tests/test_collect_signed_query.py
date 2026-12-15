@@ -19,7 +19,7 @@ import cake_server  # noqa: E402
 import test_webbotauth as signing  # noqa: E402  (the repository's test signer (RFC 8032), keyed for chatgpt.com here)
 from test_collect import CollectCase, batch  # noqa: E402
 from agentcake import collect, server  # noqa: E402
-from agentcake.detect import webbotauth  # noqa: E402
+from agentcake.detect import webbotauth_sessions  # noqa: E402
 
 HOST = "cake.shop.example"
 # (the query signed, the same with one byte changed): a parameter sent twice with another between, an empty value and
@@ -34,7 +34,8 @@ class SignedQuery(CollectCase):
 
     def setUp(self):
         super().setUp()
-        verifier = webbotauth.SessionVerifier({"chatgpt.com": [signing.AGENT.jwk]}, clock=lambda: signing.NOW + 10)
+        verifier = webbotauth_sessions.SessionVerifier({"chatgpt.com": [signing.AGENT.jwk]},
+                                                       clock=lambda: signing.NOW + 10)
         patcher = mock.patch.object(collect, "_session_verifier", return_value=verifier)
         patcher.start()
         self.addCleanup(patcher.stop)

@@ -78,7 +78,7 @@ def is_tzdata(module_name):
 
 def forget_zones():
     zoneinfo.ZoneInfo.clear_cache()
-    timezone._names.cache_clear()
+    timezone._listed.cache_clear()
 
 
 class Names(unittest.TestCase):
@@ -182,7 +182,7 @@ class ThisComputer(unittest.TestCase):
                 self.assertEqual(timezone.machine_name(NOVEMBER), self.named("Asia/Tokyo"), path)
 
     def test_a_zone_whose_file_went_away_names_nothing(self):
-        """A zone of the folder zoneinfo read once (timezone._names) whose file has gone since (a system's update): no
+        """A zone of the folder zoneinfo read once (timezone._listed) whose file has gone since (a system's update): no
         name, as for a clock that keeps another zone, not an error on the settings page."""
         missing = zoneinfo.ZoneInfoNotFoundError("No time zone found with key Asia/Tokyo")
         with computer("Asia/Tokyo", zone("Asia/Tokyo")), mock.patch.object(timezone, "_zone", side_effect=missing):

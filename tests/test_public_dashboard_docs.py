@@ -276,17 +276,18 @@ class ServerMd(unittest.TestCase):
         # second Ctrl+C during that wait ends the loop (tried in both shells, in a pty, on a test server)
         self.assertIn("press Ctrl+C twice: once to close ssh, and once more within 5 seconds", joined(self.option_b))
 
-    def test_caddys_timeouts_are_claimed_for_http1_and_http2_only(self):
-        """Caddy's timeouts are Go's HTTP server's, for HTTP/1.1 and HTTP/2; Caddy's HTTP/3 is not Go's own."""
+    def test_caddys_timeouts_are_claimed_for_the_protocols_they_hold_for(self):
+        """read_header is Go's HTTP server's, so HTTP/1.1's and HTTP/2's; read_body and idle hold over HTTP/3 too: since
+        2.11.6 Caddy caps a body's reads itself (http.ResponseController), and quic-go's HTTP/3 IdleTimeout is idle."""
         step3 = joined(part(self.server, "3. Copy the release to the server"))
-        self.assertIn("Over HTTP/1.1 and HTTP/2, Caddy closes the connection when a client takes more than a minute",
-                      step3)
+        self.assertIn("Over HTTP/1.1 and HTTP/2, Caddy closes the connection when a client takes more", step3)
         self.assertIn("Over any protocol, AgentCake itself drops a request that arrives too slowly.", step3)
         claims = [claim.strip(" -") for claim in re.split(r"(?<=\.) ", step3) if "Caddy closes" in claim]
         self.assertTrue(claims)
         for claim in claims:
             with self.subTest(claim=claim):
-                self.assertTrue(claim.startswith("Over HTTP/1.1 and HTTP/2, "), "never a claim for HTTP/3")
+                anywhere = claim.endswith(("to send a request's body.", "stays idle for 5 minutes."))
+                self.assertTrue(claim.startswith("Over any protocol, " if anywhere else "Over HTTP/1.1 and HTTP/2, "))
 
     def test_a_log_driver_of_ones_own_needs_the_logging_blocks_changed(self):
         """docker-compose.yml sets the json-file driver for its log limits, over a driver set in daemon.json."""

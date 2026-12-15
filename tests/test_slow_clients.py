@@ -114,6 +114,17 @@ class DeadlineByItsClock(unittest.TestCase):
             io.BufferedReader(reader).read(100_000)
         self.assertEqual(connection.reads, 75)
 
+    def test_a_body_deadline_moves_no_later_than_most(self):
+        """On a listener that faces the internet a body is due within body_most_s whatever its pace: Caddy's read_body
+        bounds a request's whole time so (Go's ReadTimeout), and Apache httpd's RequestReadTimeout extends a time with
+        the rate up to a most of its own (header=20-40,MinRate=500). 500 bytes a second, at the rate, which reads
+        100,000 bytes whole without it, is cut off at 120 s."""
+        reader, connection, _ = self.reader(chunk=500, step_s=1)
+        reader.begin(60, 500, 120)
+        with self.assertRaises(slow_clients.TooSlow):
+            io.BufferedReader(reader).read(100_000)
+        self.assertEqual(connection.reads, 120)
+
     def test_begin_starts_a_new_deadline_and_forgets_the_bytes_read_before(self):
         """The headers' bytes buy the body no time."""
         reader, connection, clock = self.reader(chunk=1000)

@@ -15,18 +15,14 @@ import shutil
 import socket
 import tempfile
 import unittest
+import weakref
 from unittest import mock
 
+import cake_home
 import geo_fixtures
-from agentcake import geoip
+from agentcake import config, geoip, geoip_build, updates
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-# The two tests that swap the folder of a database in use: Windows refuses to rename a folder while a file in it is
-# open or mapped, as geoip.py maps the database for its lookups. Only a server has a city database, and servers run
-# Linux (Windows as a server is not supported), so geoip_build.py's swap has no Windows branch.
-SWAP_ON_WINDOWS = "Windows refuses to rename a folder while a file in it is mapped; only servers, not Windows, swap one"
 
 
 def offline(*args, **kwargs):
@@ -39,6 +35,7 @@ class GeoCase(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="cake-geo-test-")
         self.addCleanup(shutil.rmtree, self.home, True)
+        self.addCleanup(cake_home.let_go, self.home)  # geoip lets go of the database first: Windows keeps it otherwise
         environment = mock.patch.dict(os.environ, {"CAKE_HOME": self.home})
         environment.start()
         self.addCleanup(environment.stop)
@@ -49,6 +46,7 @@ class Lookup(GeoCase):
         super().setUp()
         geo_fixtures.install(geoip.user_folder())
 
+    @geo_fixtures.server_only
     def test_documentation_addresses_find_their_country_region_and_city(self):
         for address, place in geo_fixtures.PLACES.items():
             self.assertEqual(geoip.place(address), place, address)
@@ -61,6 +59,7 @@ class Lookup(GeoCase):
         for text in ("", "not an address", "198.51.100.7, 10.0.0.1", "999.1.1.1", None):
             self.assertIsNone(geoip.place(text), text)
 
+    @geo_fixtures.server_only
     def test_a_lookup_opens_no_connection(self):
         with mock.patch.object(socket, "socket", offline), mock.patch.object(socket, "create_connection", offline), \
                 mock.patch.object(socket, "getaddrinfo", offline):
@@ -80,7 +79,7 @@ class Folders(GeoCase):
         self.assertIsNone(geoip.place("192.0.2.10"))
         self.assertIsNone(geoip.status())
 
-    @unittest.skipIf(os.name == "nt", SWAP_ON_WINDOWS)
+    @geo_fixtures.server_only
     def test_a_database_replaced_while_running_is_used_from_the_next_lookup(self):
         geo_fixtures.install(geoip.user_folder(), geo_fixtures.single("192.0.2.10", "US"), month="2026-10")
         self.assertEqual(geoip.place("192.0.2.10")["country"], "US")
@@ -92,6 +91,7 @@ class Folders(GeoCase):
         self.assertEqual(geoip.place("192.0.2.10")["country"], "NZ")
         self.assertEqual(geoip.status()["month"], geo_fixtures.MONTH)
 
+    @geo_fixtures.server_only
     def test_a_database_of_another_format_is_not_read_and_status_says_so(self):
         geo_fixtures.install(geoip.user_folder())
         about = os.path.join(geoip.user_folder(), geoip.FILES["about"])
@@ -102,6 +102,7 @@ class Folders(GeoCase):
         self.assertIsNone(geoip.place("192.0.2.10"))
         self.assertEqual(len(geoip.status()["errors"]), 1)
 
+    @geo_fixtures.server_only
     def test_a_database_whose_month_is_not_one_is_not_read(self):
         geo_fixtures.install(geoip.user_folder())
         about = os.path.join(geoip.user_folder(), geoip.FILES["about"])
@@ -112,6 +113,7 @@ class Folders(GeoCase):
         self.assertIsNone(geoip.place("192.0.2.10"))
         self.assertEqual(len(geoip.status()["errors"]), 1, "status says why, and does not fail")
 
+    @geo_fixtures.server_only
     def test_a_record_file_cut_short_is_not_read(self):
         geo_fixtures.install(geoip.user_folder())
         records = os.path.join(geoip.user_folder(), geoip.FILES["ipv4"])
@@ -121,6 +123,7 @@ class Folders(GeoCase):
         self.assertIsNone(geoip.place("192.0.2.10"))
         self.assertIn("records", geoip.status()["errors"][0])
 
+    @geo_fixtures.server_only
     def test_a_record_file_cut_by_whole_records_is_not_read(self):
         """about.json counts each file's records: a file that lost its last records would give the last place left to
         every address above it."""
@@ -133,7 +136,7 @@ class Folders(GeoCase):
         self.assertIsNone(geoip.place("192.0.2.10"))
         self.assertIn("records", geoip.status()["errors"][0])
 
-    @unittest.skipIf(os.name == "nt", SWAP_ON_WINDOWS)
+    @geo_fixtures.server_only
     def test_a_database_swapped_in_while_it_is_being_opened_is_not_read_half_old_half_new(self):
         """Its files are opened one after the other: when `agentcake lists update` swaps the folder in between, the
         old record files' place numbers would be read in the new table of places (here 1 is US in the old database
@@ -156,6 +159,7 @@ class Folders(GeoCase):
         self.assertEqual(geoip.status()["month"], geo_fixtures.MONTH)
 
 
+@geo_fixtures.server_only
 class Damaged(GeoCase):
     def test_an_about_json_that_is_no_object_is_not_read_and_raises_nothing(self):
         geo_fixtures.install(geoip.user_folder())
@@ -183,19 +187,61 @@ class Damaged(GeoCase):
 
 
 class Source(GeoCase):
+    SERVER = {"public_listen": "127.0.0.1:8080", "trust_lb": True}
+
     def test_only_the_public_listener_with_trust_lb_sees_addresses(self):
         self.assertFalse(geoip.sees_addresses({}))
         self.assertFalse(geoip.sees_addresses({"public_listen": "127.0.0.1:8080", "trust_lb": False}))
         self.assertFalse(geoip.sees_addresses({"public_listen": "", "trust_lb": True}))
-        self.assertTrue(geoip.sees_addresses({"public_listen": "127.0.0.1:8080", "trust_lb": True}))
+        self.assertTrue(geoip.sees_addresses(self.SERVER))
 
-    def test_the_source_of_places_is_none_missing_or_the_database(self):
-        server = {"public_listen": "127.0.0.1:8080", "trust_lb": True}
+    def test_only_one_that_sees_addresses_on_a_server_system_looks_places_up(self):
+        for windows in (False, True):
+            with self.subTest(windows=windows), mock.patch.object(geoip.paths, "windows", return_value=windows):
+                self.assertIs(geoip.looks_up_places(self.SERVER), not windows)
+                self.assertFalse(geoip.looks_up_places({"public_listen": "127.0.0.1:8080", "trust_lb": False}))
+                self.assertFalse(geoip.looks_up_places({}))
+
+    def test_on_this_computer_there_is_no_source_of_places_even_with_a_database(self):
         self.assertEqual(geoip.source({}), geoip.NONE)
-        self.assertEqual(geoip.source(server), geoip.MISSING)
         geo_fixtures.install(geoip.user_folder())
-        self.assertEqual(geoip.source(server), geoip.DATABASE)
         self.assertEqual(geoip.source({}), geoip.NONE, "a database is no use on this computer")
+
+    @geo_fixtures.server_only
+    def test_on_a_server_the_source_of_places_is_missing_then_the_database(self):
+        self.assertEqual(geoip.source(self.SERVER), geoip.MISSING)
+        geo_fixtures.install(geoip.user_folder())
+        self.assertEqual(geoip.source(self.SERVER), geoip.DATABASE)
+
+
+class WindowsIsNoServer(GeoCase):
+    """Windows is no server (INSTALL.md): it renames no folder while a file in it is open or mapped, as geoip.py maps
+    the database for its lookups, so a new month could not be swapped in there. Whatever its settings say, a Windows
+    install never downloads, swaps in or looks up a city database, not even one that an earlier version downloaded;
+    a public listener with trust_lb still reads the visitor's address there, for the ranges and the address check. The
+    other tests of a city database run on a server system only (geo_fixtures.server_only)."""
+
+    SERVER = {"public_listen": "127.0.0.1:8080", "trust_lb": True}
+
+    def setUp(self):
+        super().setUp()
+        windows = mock.patch.object(geoip.paths, "windows", return_value=True)
+        windows.start()
+        self.addCleanup(windows.stop)
+
+    def test_the_public_listener_with_trust_lb_sees_addresses_and_looks_no_places_up(self):
+        self.assertTrue(geoip.sees_addresses(self.SERVER))
+        self.assertFalse(geoip.looks_up_places(self.SERVER))
+        geo_fixtures.install(geoip.user_folder())
+        self.assertEqual(geoip.source(self.SERVER), geoip.NONE)
+
+    def test_a_database_an_earlier_version_downloaded_is_never_opened(self):
+        geo_fixtures.install(geoip.user_folder())
+        for address in geo_fixtures.PLACES:
+            self.assertIsNone(geoip.place(address), address)
+        self.assertIsNone(geoip.database())
+        self.assertIsNone(geoip.status())
+        self.assertNotIn(geoip.user_folder(), geoip._OPENED, "nothing was mapped")  # noqa: SLF001
 
 
 class PrivacyScan(unittest.TestCase):
@@ -205,6 +251,7 @@ class PrivacyScan(unittest.TestCase):
         self.assertIn(geoip.SETTINGS["folder"]["user_dir"], skipped)
 
 
+@geo_fixtures.server_only
 class Status(GeoCase):
     def test_it_says_the_month_and_how_old_it_is(self):
         geo_fixtures.install(geoip.user_folder())
@@ -214,6 +261,49 @@ class Status(GeoCase):
         self.assertFalse(geoip.status(today=datetime.date(2026, 12, 31))["stale"], "December's may not be out yet")
         self.assertTrue(geoip.status(today=datetime.date(2027, 1, 2))["stale"])
         self.assertEqual(geoip.status(today=datetime.date(2027, 1, 2))["months_old"], 2)
+
+
+@geo_fixtures.server_only
+class LetGo(unittest.TestCase):
+    def test_a_scratch_folders_cleanups_let_go_of_its_database_before_deleting_it(self):
+        """geoip keeps each city database it opened, its files mapped (mmap), and Windows deletes no file that is
+        mapped (WinError 32): scratch()'s cleanups let it go first, and nothing else holds it, so its maps close."""
+        cleanups = []
+        folder = cake_home.scratch(lambda function, *args: cleanups.append((function, args)))
+        try:
+            geo_fixtures.install(geoip.user_folder())
+            held = weakref.ref(geoip.database())
+        finally:
+            for function, args in reversed(cleanups):
+                function(*args)
+        self.assertIsNone(held(), "geoip still holds the database, its files mapped")
+        self.assertFalse(os.path.lexists(folder))
+
+    def fail_update(self):
+        """An update whose download fails, as test_updates_retry.py's: its record, which keeps the error, ends here."""
+        def unreachable(url, path):
+            raise geoip_build.BuildError(f"{url}: unreachable")
+
+        record = updates.run(updates.AUTO, parts=[updates.PLACES], fetchers={updates.PLACES: unreachable})
+        self.assertEqual(record["parts"], {updates.PLACES: updates.FAILED})
+
+    def test_a_database_that_a_failed_update_still_holds_is_let_go_too(self):
+        """An update opens the database in use before it downloads (geoip_build.update), and the error of a download
+        that failed keeps it in a reference cycle that only a collection ends: on GitHub's Windows jobs the folder of
+        test_updates_retry.py's failed update could be deleted only by the end of the run (WinError 32)."""
+        cleanups = []
+        folder = cake_home.scratch(lambda function, *args: cleanups.append((function, args)))
+        try:
+            config.save_user(public_listen="127.0.0.1:8080", trust_lb=True)
+            geo_fixtures.install(geoip.user_folder())
+            held = weakref.ref(geoip.database())
+            self.fail_update()
+        finally:
+            for function, args in reversed(cleanups):
+                function(*args)
+        self.assertIsNone(held(), "the failed update still holds the database, its files mapped")
+        self.assertFalse(os.path.lexists(folder))
+
 
 
 if __name__ == "__main__":

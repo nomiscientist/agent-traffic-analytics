@@ -17,10 +17,11 @@ The modules, in the order build.py runs them:
 - settings.py: release.json, and the error every step raises;
 - source.py: the commit, its time (every file in the release carries it) and a clean copy of it to build in;
 - bundled_lists.py: the lists that ship with AgentCake: refreshed online before a release, checked at build;
-- caddyfile.py: deploy/Caddyfile's trusted proxies, Cloudflare's ranges from those lists: written at refresh, checked
-  at build;
+- caddyfile.py: deploy/Caddyfile's @cloudflare matcher, Cloudflare's ranges from those lists: written at refresh,
+  checked at build;
+- base_image.py: the Dockerfile's base image, named by its digest: moved at refresh, checked at build, with every FROM;
 - readme.py: README's pictures, on main in the repository, named at the release's tag in what the release ships;
-- webapp.py: `npm ci && npm run build` of web/, copied into the package;
+- webapp.py: `npm ci --ignore-scripts && npm run build` of web/, copied into the package;
 - notices.py: the third-party notices that build writes into the pages, checked once they are in the package;
 - middleware.py: the sites' middleware, edge/, copied into the package, its WordPress plugin naming the version being
   released;
@@ -31,4 +32,8 @@ The modules, in the order build.py runs them:
 - wheel.py, pyz.py (with pyz_main.py), archive.py, checksums.py: the four files;
 - scan.py: what must never be in a release (compiled Python, node_modules, this computer's paths, the git user);
 - build.py: all of the above, into the output folder.
+
+Not run by build.py: image_sources.py, what AgentCake's image holds, each part's licence, and the source of the parts
+whose licence asks for it, run on an image that was built (`python3 -I tools/releasing/image_sources.py`), which
+image_layout.py reads.
 """

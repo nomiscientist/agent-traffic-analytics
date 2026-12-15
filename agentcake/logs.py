@@ -331,6 +331,7 @@ class Sender:
             with self.opener()(request, timeout=self.timeout) as answer:
                 return json.loads(answer.read())
         except urllib.error.HTTPError as error:
+            error.close()  # its body is not read
             entry = "logs_refused_secret" if error.code == HTTPStatus.FORBIDDEN else "logs_refused"
             raise ImportStopped(text(entry, url=self.url, status=error.code,
                                      path=paths.tilde(paths.secret_file()))) from None

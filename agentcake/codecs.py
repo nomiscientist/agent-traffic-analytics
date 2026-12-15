@@ -29,7 +29,13 @@ WRITTEN = ("lzma", "zlib")  # what AgentCake writes; zstd, which an AgentCake be
 
 
 class CodecUnavailable(RuntimeError):
-    """A chunk or a stylesheet was written with a codec this Python cannot read."""
+    """A chunk or a stylesheet was written with a codec this Python cannot read. lacking: the codec, when it is one
+    AgentCake reads that this Python lacks (zstd, lzma), so that a Python that has it reads the data; None for a codec
+    AgentCake does not know, which no Python reads."""
+
+    def __init__(self, message, lacking=None):
+        super().__init__(message)
+        self.lacking = lacking
 
 
 class CorruptPayload(ValueError):
@@ -53,9 +59,9 @@ def level_for(codec, purpose, cfg=SETTINGS):
 def _need(codec):
     if codec == "zstd" and ZSTD is None:
         raise CodecUnavailable("zstd-compressed replay data (an AgentCake before 0.6.5 wrote it) needs a Python with "
-                               "compression.zstd (3.14 or newer) to be read")
+                               "compression.zstd (3.14 or newer) to be read", lacking=codec)
     if codec == "lzma" and LZMA is None:
-        raise CodecUnavailable("lzma-compressed replay data needs a Python built with the lzma module")
+        raise CodecUnavailable("lzma-compressed replay data needs a Python built with the lzma module", lacking=codec)
     if codec not in ("lzma", "zlib", "zstd"):
         raise CodecUnavailable(f"unknown replay codec {codec!r}")
 

@@ -84,10 +84,12 @@ class Keep(WebCase):
         self.assertEqual(self.one("SELECT device_type FROM session_web WHERE session_id=?", later), ("Tablet",))
 
     def test_on_a_server_the_place_of_the_visitors_address_is_kept(self):
+        """Never the place a client writes in a header; on Windows, which is no server, none (geoip.server_system)."""
         config.save_user(trust_lb=True, public_listen="127.0.0.1:0")
         geo_fixtures.install(geoip.user_folder())
         self.post(upload(0, T0), public=True, X_Cake_Client_IP="192.0.2.10", X_Cake_Region="FR", X_Cake_City="Paris")
-        self.assertEqual(self.row("country", "subdivision", "city"), ("US", "California", "Mountain View"))
+        self.assertEqual(self.row("country", "subdivision", "city"),
+                         ("US", "California", "Mountain View") if geoip.server_system() else (None, None, None))
 
     def test_on_this_computer_there_is_no_place(self):
         geo_fixtures.install(geoip.user_folder())

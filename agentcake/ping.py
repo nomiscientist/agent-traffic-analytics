@@ -12,6 +12,7 @@ http://127.0.0.1:7878); doctor sends one through the public address in server mo
 import functools
 import json
 import secrets
+import urllib.error
 import urllib.request
 
 from agentcake import __version__
@@ -41,6 +42,9 @@ def http_get(url, timeout):
     try:
         with local().open(url, timeout=timeout) as r:
             return r.status, r.read().decode("utf-8", "ignore")
+    except urllib.error.HTTPError as e:  # an error answer: its status line, its body not read
+        e.close()
+        return None, str(e)
     except Exception as e:
         return None, str(e)
 
@@ -63,5 +67,8 @@ def ping():
                           timeout=c["http_timeout_s"]):
             pass
         print(text("ping_sent", status=st)); return 0
+    except urllib.error.HTTPError as e:  # an error answer: its status line, its body not read
+        e.close()
+        print(text("ping_failed", error=e)); return 1
     except Exception as e:
         print(text("ping_failed", error=e)); return 1

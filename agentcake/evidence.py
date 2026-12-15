@@ -48,18 +48,19 @@ of its hits).
 raw: the raw stream's records (the behaviour model's input), as visit_batches.raw_record() reads them (a field of
 another type than cake.js sends left out), each with the page view it was recorded on (pg, as the evaluation's
 sessions give it: the model's checks of one page read it); rrweb: only when the session recorded no raw input at all
-(cake 0.3.x recordings), the rrweb events.
-A record without a time is left out: the behaviour model orders by it. A cake 0.3.4
-visit has one page view (None), and its server half is the session's first srv row (0.3.4 kept no page view to link
-it to).
+(cake 0.3.x recordings), what the behaviour layer and the active time read of each event (rrweb_events.input_or_meta),
+and the time of a first one they read nothing of (page content alone stays a replay with events). Every record is read:
+a raw one decoded once for the environment and the behaviour layer (visit_batches.batches with raw); of the replay only
+what is read is kept: a long visit takes less memory. A record without a time is left out (the model orders by it). A
+cake 0.3.4 visit has one page view (None), its server half the session's first srv row (0.3.4 kept none to link it to).
 """
 import json
 
-from agentcake import address_check, evidence_lines, session_replay, streams, visit_batches, web_device
+from agentcake import address_check, evidence_lines, session_replay, visit_batches, web_device
 from agentcake.config import load_cfg
 from agentcake.datafiles import load
-from agentcake.detect import (env_rules, env_signals, httpsig, interception, markers, touch_device, verdict,
-                              verdict_identity, weak, webbotauth)
+from agentcake.detect import (env_rules, env_signals, httpsig, interception, markers, rrweb_events, touch_device,
+                              verdict, verdict_identity, weak, webbotauth)
 from agentcake.detect.shapes import object_of
 from agentcake.storage_config import now_ms as clock_ms
 from agentcake.units import MS_PER_S
@@ -90,7 +91,8 @@ RAW_TIME, RRWEB_TIME = "t", "timestamp"  # protocol: the time field of a raw rec
 def session_evidence(con, session_id, c=None, now_s=None):
     """(evidence, raw, rrweb) of one stored session (see the module docstring)."""
     c = c or load_cfg()
-    batches = visit_batches.batches(con, session_id)
+    read = []  # the raw records in time order, each with its page view: the ones batches() reads for the environment
+    batches = visit_batches.batches(con, session_id, read)
     halves = _server_halves(con, session_id)
     log_pages = visit_batches.log_page_requests(con, session_id)
     continued = visit_batches.continued(con, session_id, log_pages)  # a line kept for one is another tab's request
@@ -114,10 +116,9 @@ def session_evidence(con, session_id, c=None, now_s=None):
     if withheld:
         claims["user_agents"][verdict_identity.WITHHELD] = [withheld]
     facts = _facts(con, session_id, unseen, unserved | disputed | continued)
-    stored = _timed(_on_page(streams.read_events(con, session_id, ["raw"], with_page=True)), RAW_TIME)
-    raw = [visit_batches.raw_record(record) for record in stored if record["pg"] not in unseen]
-    rrweb = None if stored else _timed((json.loads(text) for text in session_replay.rrweb_texts(con, session_id)),
-                                       RRWEB_TIME)
+    read[:] = _timed(read, RAW_TIME)  # in place: one list of a long visit's records, not two
+    raw = [record for record in read if record[visit_batches.PAGE_FIELD] not in unseen]
+    rrweb = None if read else _replay_input(con, session_id)
     mode = SERVER_MODE if c.get("public_listen") else LOCAL_MODE
     network = _network(facts)
     checked = _address_check(con, session_id, network, mode)
@@ -335,14 +336,6 @@ def _visits(con, session_id, facts):
     return [start for (start,) in rows]
 
 
-def _on_page(events):
-    """The records of streams.read_events(..., with_page=True), each with the page view it was stored under (None
-    for one stored without: a field pg of its own is no page cake.js names)."""
-    for _, _, text, page in events:
-        record = json.loads(text)
-        yield dict(record, pg=page) if isinstance(record, dict) else record
-
-
 def _named_touch(shown, user_agents):
     """A phone or a tablet by its User-Agent (web_device's device type, PostHog's), when no page kept recorded its
     environment (a cake 0.3.4 visit, a page left before its snapshot): the evaluation's replay-only sessions take
@@ -377,6 +370,16 @@ def _facts(con, session_id, unseen, unserved):
             facts[WEB_BOT_AUTH_ELSEWHERE] = facts.pop(WEB_BOT_AUTH)
         out.append(facts)
     return out
+
+
+def _replay_input(con, session_id):
+    """What is read of each event with a time of the replay (rrweb_events.input_or_meta), an event decoded at a time."""
+    events = []
+    for event in (e for e in map(json.loads, session_replay.rrweb_texts(con, session_id)) if _timed([e], RRWEB_TIME)):
+        kept = rrweb_events.input_or_meta(event)  # kept only here, never written out
+        if kept is not None or not events:  # a first one read for nothing: its time alone (the module docstring)
+            events.append({RRWEB_TIME: event[RRWEB_TIME]} if kept is None else kept)
+    return events
 
 
 def _timed(records, field):

@@ -64,6 +64,13 @@ class CodexHome(Scratch):
         write(self.root, "real-codex/auth.json", "{}")
         write(self.root, "real-codex/config.toml", REAL_CONFIG)
         self.home = load_tool("agent_home")
+        self.addCleanup(self.remove_temporary_homes)
+
+    def remove_temporary_homes(self):
+        """The temporary homes this test's copy of the tool made: the tool deletes them when its process exits, as
+        each copy serves one process; the test deletes them when it ends."""
+        for folder in self.home._TEMPORARY.values():  # noqa: SLF001
+            shutil.rmtree(folder, ignore_errors=True)
 
     def test_it_links_the_sign_in_and_holds_only_the_model_settings(self):
         folder = self.home.codex_home(os.path.join(self.root, "own"), real=self.real)

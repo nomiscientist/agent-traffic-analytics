@@ -101,8 +101,9 @@ export function TrendsChart({ trends, timeZone }: { trends: WebAnalytics["trends
               <ChartTooltip content={<ChartTooltipContent formatter={(v, name) => (
                 <><Swatch kind={SWATCH[name as Who]} /><TooltipValue label={config[name as Who].label} shown={cell(typeof v === "number" ? v : null)} /></>
               )} />} />
-              <Line dataKey="human" type="monotone" stroke="var(--color-human)" strokeWidth={2} dot={dot("human")} />
-              <Line dataKey="agent" type="monotone" stroke="var(--color-agent)" strokeWidth={2} dot={dot("agent")} />
+              {/* drawn at once, the first time and whenever its data changes: no animation (DESIGN.md §8) */}
+              <Line dataKey="human" type="monotone" stroke="var(--color-human)" strokeWidth={2} dot={dot("human")} isAnimationActive={false} />
+              <Line dataKey="agent" type="monotone" stroke="var(--color-agent)" strokeWidth={2} dot={dot("agent")} isAnimationActive={false} />
             </LineChart>
           </ChartContainer>
         ) : <CardEmpty text={sessions ? WORDS.noVisitorIds : WORDS.noSessionsInRange} />}

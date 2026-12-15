@@ -18,18 +18,15 @@ that signer's keys can verify it (section 5.4). A signature covering no usable m
 keyid names, wherever that key is bundled, and attributed to the signer publishing it, no further (section 4.3).
 
 Input: an httpsig.Request, a KeyDirectory (or the {signer: keys} mapping it is built from), the time in seconds and
-the settings of agentcake/data/webbotauth.json. Output: a Verification. SessionVerifier verifies the first signed
-request of a session and keeps the result for the rest of it, as one verification is a few milliseconds of
-pure-Python arithmetic. Structure after botscent src/server/webbotauth.ts (MIT, commit 7f948003), which has two
-outcomes; the four outcomes, key attribution and the code are this module's own.
+the settings of agentcake/data/webbotauth.json. Output: a Verification. SessionVerifier (webbotauth_sessions.py)
+checks the signed requests of a session until one verifies, and keeps that result for the session's later requests
+while the session stays in its cache. Structure after botscent src/server/webbotauth.ts (MIT, commit 7f948003), which
+has two outcomes; the four outcomes, key attribution and the code are this module's own.
 """
 import dataclasses
 import functools
 import json
 import os
-import threading
-import time
-from collections import OrderedDict
 from dataclasses import dataclass
 
 from agentcake import paths
@@ -185,56 +182,6 @@ def words(facts, settings=None):
     text = reasons[code].format_map(filled) if code in reasons else None
     detail = settings.details.get(code)
     return text, (detail.format_map(filled) if detail else None)
-
-
-class SessionVerifier:
-    """Verifies the first signed request of each session and keeps the result for the session's later requests.
-
-    A request without a signature is not remembered, since a later request of the same session may be signed.
-    Up to settings.session_cache_size sessions are kept, the least recently used leaving first. Thread-safe.
-
-    authorities: other names the request's site goes by, tried in order as its @authority when the signature does not
-    verify with the request's own. A front door that replaces Host (nginx's default proxy_set_header
-    Host $proxy_host, CloudFront, Azure Front Door) changes the authority the verifier rebuilds, not the one the agent
-    signed. A signature binds the name it was made for, so a forgery verifies with none of them and stays invalid as
-    checked with the request's own name; each extra name costs one more verification, once per session.
-    """
-
-    def __init__(self, directory, settings=None, clock=time.time):
-        self.settings = settings or default_settings()
-        self.directory = directory if isinstance(directory, KeyDirectory) else KeyDirectory(directory, self.settings)
-        self.clock = clock
-        self._results = OrderedDict()
-        self._lock = threading.Lock()
-
-    def verify(self, session_id, request, authorities=()):
-        with self._lock:
-            if session_id in self._results:
-                self._results.move_to_end(session_id)
-                return self._results[session_id]
-        now_s = self.clock()
-        result = verify_request(request, self.directory, now_s, self.settings)
-        if result.outcome == INVALID:
-            result = self._other_names(request, authorities, now_s) or result
-        if result.outcome not in (NONE, DECLARED):  # a request without a signature (or only a claim) is not remembered
-            with self._lock:
-                self._results[session_id] = result
-                while len(self._results) > self.settings.session_cache_size:
-                    self._results.popitem(last=False)
-        return result
-
-    def _other_names(self, request, authorities, now_s):
-        """The Verification of the request as made for the first of the other names that verifies it, else None."""
-        tried = {request.authority.strip().lower()}
-        for authority in authorities:
-            name = (authority or "").strip().lower()
-            if not name or name in tried:
-                continue
-            tried.add(name)
-            result = verify_request(dataclasses.replace(request, authority=name), self.directory, now_s, self.settings)
-            if result.outcome == VERIFIED:
-                return result
-        return None
 
 
 def _check(request, label, member, values, agents, directory, now_s, settings):

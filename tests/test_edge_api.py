@@ -258,13 +258,10 @@ class BothListeners(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = CakeServer(trust_lb=True)
+        cls.addClassCleanup(cls.server.remove)
         run_cli(cls.server.env, "secret", "init")
         with open(os.path.join(cls.server.home, "srv_secret"), "rb") as f:
             cls.secret = f.read().strip()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.remove()
 
     def post(self, base, body, secret):
         headers = {"Content-Type": "application/json"}

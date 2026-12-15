@@ -29,9 +29,9 @@ from agentcake.datafiles import load  # noqa: E402
 # tests is dropped by a single read's wait in place of the deadline under test
 QUICK = {"header_s": 1, "body_idle_s": 1, "body_min_rate_bytes_per_s": 100, "wait_s": 30}
 GRACE_S = 4  # how much longer than a deadline a test waits for the listener to drop the connection
-# A socket's timeout may end up to a tick of the system clock early on Windows (1/64 s; test_server.py's EARLY_S says
-# why): a connection dropped that much before its deadline is dropped on time
-EARLY_S = 1 / 64
+# A socket's timeout may end up to a tick of the system clock early on Windows, and once a little more (two ticks of
+# 1/64 s; test_server.py's EARLY_S says why): a connection dropped that much before its deadline is dropped on time
+EARLY_S = 2 / 64
 STEP_S = 0.1  # how long a slow client waits between two of its writes
 HANDLERS = ((server.LocalHandler, "/api/health"), (server.PublicHandler, "/healthz"))
 HALF_A_REQUEST = f"POST {routes.COLLECT} HTTP/1.1\r\nHost: {LOCAL_HOST}\r\nContent-Type: text/plain\r\n".encode()
@@ -86,27 +86,27 @@ class SlowClients(unittest.TestCase):
         redirect.__enter__()
         self.addCleanup(redirect.__exit__, None, None, None)
 
-    def listen(self, handler, accepted=None):
-        """The port of a listener with this handler, answering in a thread until the test ends; accepted, a semaphore,
-        is released each time the listener has taken a connection and begun to answer it."""
+    def listen(self, handler, accepted=None, listener_class=server.Listener):
+        """The port of a listener of listener_class with this handler, answering in a thread until the test ends;
+        accepted, a semaphore, is released each time the listener has taken a connection and begun to answer it."""
         if accepted is not None:
             class Counted(handler):
                 def setup(self):
                     super().setup()
                     accepted.release()
             handler = Counted
-        listener = server.Listener((LOCAL_HOST, 0), handler)
+        listener = listener_class((LOCAL_HOST, 0), handler)
         self.addCleanup(listener.server_close)
         threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": POLL_S}, daemon=True).start()
         self.addCleanup(listener.shutdown)
         return listener.server_address[1]
 
-    def listen_for(self, handler):
+    def listen_for(self, handler, listener_class=server.Listener):
         """The port of a listener with this handler, as listen(); the dashboard's answers only for dashboard_url, set
         here first (with dashboard_listen, as the person sets the two)."""
         if handler is dashboard_server.DashboardHandler:
             config.save_user(dashboard_listen=f"{LOCAL_HOST}:{free_port()}", dashboard_url=URL)
-        return self.listen(handler)
+        return self.listen(handler, listener_class=listener_class)
 
     def connect(self, port):
         sock = socket.create_connection((LOCAL_HOST, port), timeout=GRACE_S)
@@ -195,6 +195,46 @@ class SlowClients(unittest.TestCase):
                 self.assertTrue(answer.startswith(b"HTTP/1.0 "), handler.__name__)
                 if handler is dashboard_server.DashboardHandler:  # logged out: its checks passed and its body read
                     self.assertTrue(answer.startswith(b"HTTP/1.0 200 "), answer)
+
+    def test_a_steady_body_is_due_within_body_most_s_on_the_listeners_that_face_the_internet(self):
+        """The steady client above, 300 bytes a second, whose body takes three times body_idle_s: the public listener
+        and the dashboard's at a web address drop it at body_most_s, which no pace extends; a listener that does not
+        face the internet reads it whole (the test above). On those two a connection holds one of max_connections
+        places (listener_cap.py), and at body_min_rate_bytes_per_s a body of public_max_body_bytes held one for over
+        half an hour."""
+        most_s, chunk, steps = 2 * QUICK["body_idle_s"], 30, round(3 * QUICK["body_idle_s"] / STEP_S)
+        body = b"{" + b" " * (chunk * steps - 2) + b"}"
+        bounded = ((server.PublicHandler, server.PublicListener, HALF_A_REQUEST),
+                   (dashboard_server.DashboardHandler, dashboard_server.DashboardListener, DASHBOARD_POST))
+        with mock.patch.dict(load("data/listener.json"), {"body_most_s": most_s}):
+            for handler, listener_class, post in bounded:
+                with self.subTest(handler=handler.__name__):
+                    port = self.listen_for(handler, listener_class)
+                    began = time.monotonic()
+                    sock = self.connect(port)
+                    sock.sendall(post + f"Content-Length: {len(body)}\r\n\r\n".encode())
+                    self.sending(sock, body, chunk)
+                    self.assert_dropped_on_time(sock, began, most_s, "a steady body past body_most_s")
+        self.assertEqual(self.log.getvalue(), "")
+
+    def sending(self, sock, body, chunk):
+        """A thread sending body chunk bytes every STEP_S on sock, stopped when the test ends or the listener drops
+        the connection."""
+        stop = threading.Event()
+
+        def send():
+            for start in range(0, len(body), chunk):
+                if stop.wait(STEP_S):
+                    return
+                try:
+                    sock.sendall(body[start:start + chunk])
+                except OSError:  # the listener dropped the connection
+                    return
+
+        sender = threading.Thread(target=send, daemon=True)
+        sender.start()
+        self.addCleanup(sender.join, GRACE_S)
+        self.addCleanup(stop.set)
 
     def test_many_slow_connections_leave_the_listener_answering_others_then_are_dropped(self):
         """Each slow connection is taken by the listener before the next is made, so that the test never waits on

@@ -1,0 +1,94 @@
+{
+  "ok": true,
+  "version": "0.3.4",
+  "pid": 4242,
+  "home": "~/.cake",
+  "site_key": "<your-site-key>",
+  "sessions": 150,
+  "real_sessions": 150,
+  "selfcheck_visits": 0,
+  "address_check": {
+    "sessions": 0,
+    "cdn": 0,
+    "misconfigured": false
+  },
+  "space": {
+    "used": 3328599654,
+    "budget": 10737418240,
+    "pct": 31.0,
+    "days_left": 120.0,
+    "warn": false,
+    "full": false,
+    "freed": 0,
+    "auto_free": true,
+    "disk": {
+      "total": 494384795648,
+      "free": 171798691840,
+      "min_free": 10737418240,
+      "low": false
+    },
+    "replays_stopped": null
+  },
+  "places": {
+    "source": "missing",
+    "update_command": "agentcake lists update",
+    "attribution": null,
+    "database": null
+  },
+  "judging": {
+    "set_aside": 0,
+    "at_memory_limit": 0
+  },
+  "updates": {
+    "auto": true,
+    "last": {
+      "at": "2026-11-12T03:12:40+00:00",
+      "how": "auto",
+      "ok": true,
+      "error": null,
+      "parts": {
+        "lists": "updated",
+        "places": "updated"
+      }
+    },
+    "failures": 0,
+    "failing": false
+  },
+  "memory": {
+    "used_bytes": 74448896,
+    "limit_bytes": 629145600,
+    "restarts": [
+      {
+        "at_ms": 1794456000000,
+        "why": "memory",
+        "used_bytes": 503316480,
+        "limit_bytes": 629145600,
+        "work_s": 95
+      },
+      {
+        "at_ms": 1794456160000,
+        "why": "lost",
+        "limit_bytes": 629145600,
+        "work_s": 60
+      },
+      {
+        "at_ms": 1794456310000,
+        "why": "stalled",
+        "address": "127.0.0.1:8080",
+        "limit_bytes": 629145600,
+        "work_s": 120
+      }
+    ],
+    "reclaim": {
+      "at_ms": 1794459600000,
+      "before_bytes": 446693376,
+      "after_bytes": 437256192,
+      "limit_bytes": 629145600,
+      "took_ms": 12
+    },
+    "hold": {
+      "until_ms": 1794456910000,
+      "restarts": 3
+    }
+  }
+}

@@ -58,7 +58,7 @@ def load(root=ROOT):
 def ua_texts(entry, guard, forms):
     """How each User-Agent pattern of a name reads on the page: its text as the lists write it (a regex without the
     guard AgentCake adds) in the form its match needs (forms, by match: Antigravity needs /<version> after it, an
-    exact match the whole User-Agent, and so on; agentcake/detect/lists.py)."""
+    exact match the whole User-Agent, and so on; agentcake/detect/lists_tokens.py)."""
     texts = []
     for pattern in entry["patterns"]:
         text = pattern["text"]

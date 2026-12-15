@@ -18,14 +18,21 @@ answer, and the serve that ended meanwhile is seen at the next try.
 On GitHub's Windows machines the file system stalls now and then, for half a minute to a few minutes (12/7): every
 test that writes files takes 10 to 100 times as long meanwhile, and a serve, which writes its data folder as it starts,
 did not answer within 10 s (a start takes 0.5 to 1.7 s there). So a start may take START_WAIT_S. CakeServer runs serve
-with faulthandler writing the stacks of its threads to a file every THREADS_EVERY_S, and its threads() is the last of
-them: the error of a serve that did not answer in time names where they were.
+under a watch on its threads (WATCHED, serve_watch.py): a thread of serve's own takes the stacks of serve's threads
+every THREADS_EVERY_S with sys._current_frames(), under the GIL, and another writes them to a file, so a stalled file
+system holds up that writing alone, not serve and not the taking. threads() is the stacks written last: the error of a
+serve that did not answer in time names where its threads were, how long after serve started and how long before the
+error they were taken, and how serve ended if it had. The file is made before serve runs, and a test waits
+WRITE_WAIT_S at most for stacks to be written. faulthandler's own watchdog (dump_traceback_later) read the threads
+without the GIL: a request's thread that ended meanwhile crashed serve on Windows and left the watchdog spinning on
+macOS (12/13). A serve that crashed (crashed()) is an error once it is removed.
 """
 import errno
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -40,21 +47,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 from agentcake import config, locks  # noqa: E402  (needs the repository first)
+import temp_folders  # noqa: E402
 
 MAIN = os.path.join(ROOT, "agentcake", "__main__.py")
 AGENTCAKE = [sys.executable, "-I", MAIN]  # what bin/agentcake runs
-# serve as AGENTCAKE runs it, after faulthandler is set to write the stacks of its threads to the file the first
-# argument names every second argument seconds; then __main__.py runs as a script, with the command line after them
-WATCHED = [sys.executable, "-I", "-c", "import faulthandler, runpy, sys\n"
-           "faulthandler.dump_traceback_later(float(sys.argv[2]), repeat=True, file=open(sys.argv[1], 'w'))\n"
-           "del sys.argv[:3]\n"
-           "runpy.run_path(sys.argv[0], run_name='__main__')\n"]
+# serve as AGENTCAKE runs it, under a watch on its threads (the module docstring). Its arguments: the file the watch
+# writes their stacks to, every how many seconds it takes them, __main__.py, then the command line
+WATCHED = [sys.executable, "-I", os.path.join(ROOT, "tests", "serve_watch.py")]
+TAKEN_AT = re.compile(r"Timeout \((\d+\.\d+)\)!\n")  # the line before stacks, with when taken (serve_watch.MARK)
 THREADS_EVERY_S = 2
 SERVER_MD = os.path.join(ROOT, "SERVER.md")
 PREFIX = "/cake"  # the path_prefix SERVER.md uses
 SITE_KEY = "ck_servermode"
 START_TIMEOUT_S = 10
 START_WAIT_S = 60  # how long a serve may take to answer as it starts (the module docstring: a stalled file system)
+# How long a test waits for the watch's file to hold stacks the watch took (threads()): a stalled file system holds up
+# their writing for half a minute to a few minutes (the module docstring); a write that goes through holds them at once
+WRITE_WAIT_S = 300
 START_ATTEMPTS = 5
 ASK_S = 2  # the most a request waits while serve comes up (at most START_WAIT_S in all)
 # The last line of a serve that ended because another socket held an address it was to bind: EADDRINUSE, and on
@@ -105,6 +114,31 @@ def not_answering(process, last="", threads=""):
     tried = f" (the last try: {last})" if last else ""
     where = f"\nWhere its threads were: {threads}" if threads else ""
     return RuntimeError(f"agentcake serve did not answer within {START_WAIT_S} s{tried}: " + (output or "") + where)
+
+
+WINDOWS = os.name == "nt"
+CRASH_SIGNALS = tuple(getattr(signal, name) for name in ("SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGABRT", "SIGTRAP",
+                                                          "SIGSYS") if hasattr(signal, name))  # those this OS has
+SYSTEM_ERROR = 0xC0000000  # the top four bits of a Windows exit code that is one of the system's errors (an NTSTATUS)
+CTRL_C_EXIT = 0xC000013A  # the NTSTATUS error a Ctrl+C ends a process with: a stop, not a crash
+BREAKPOINT = 0x80000003  # the NTSTATUS of a breakpoint that nothing handled (a warning's, not an error's)
+
+
+def crashed(code):
+    """Whether serve's exit code (Popen.returncode; None while it runs) says that it crashed: on Windows one of the
+    system's errors other than a Ctrl+C's, or a breakpoint that nothing handled; elsewhere one of CRASH_SIGNALS."""
+    if code is None:
+        return False
+    if WINDOWS:
+        return (code & 0xF0000000 == SYSTEM_ERROR and code != CTRL_C_EXIT) or code == BREAKPOINT
+    return code < 0 and -code in CRASH_SIGNALS
+
+
+def exit_text(code):
+    """serve's exit code as the system gives it: "signal 11", "exit code 3221225477, 0xc0000005", "exit code 1"."""
+    if code < 0:
+        return f"signal {-code}"
+    return f"exit code {code}, {code:#x}" if code > 0xFFFF else f"exit code {code}"
 
 
 def start_serving(start):
@@ -205,7 +239,7 @@ class CakeServer:
 
     def __init__(self, trust_lb, settings=()):
         """settings: more (key, value) pairs to set, after the server-mode ones."""
-        self.home = self.pages = self.watch = self.process = None
+        self.home = self.pages = self.watch = self.process = self.started = None
         try:
             self.home = tempfile.mkdtemp(prefix="agentcake-server-mode-")
             self.pages = pages_stub()
@@ -233,9 +267,15 @@ class CakeServer:
                     ("lists_auto_update", "false")) + tuple(settings)
         with mock.patch.dict(os.environ, {"CAKE_HOME": self.home}):
             config.save_user(**{key: config.coerce(key, str(value)) for key, value in settings})
+        # The watch's file is there before serve runs: the watch only adds to it, from serve's process, where a stalled
+        # file system may hold up its opening for longer than serve takes to answer
+        with open(self.threads_file(), "w", encoding="utf-8"):
+            pass
+        self.started = time.time()  # when serve started (threads()), by the clock of the watch's times
         self.process = subprocess.Popen(WATCHED + [self.threads_file(), str(THREADS_EVERY_S), MAIN, "serve"],
                                         env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                         encoding="utf-8")
+        temp_folders.started(self.process)  # one still running when the run ends fails it (tests/temp_folders.py)
         self.wait_until_both_listeners_answer()
 
     def wait_until_both_listeners_answer(self):
@@ -262,17 +302,22 @@ class CakeServer:
         return os.path.join(self.watch, "threads.txt")
 
     def threads(self):
-        """The stacks of serve's threads that faulthandler wrote last (every THREADS_EVERY_S), with how long serve
-        had run then; or why there are none."""
+        """The stacks of serve's threads that its watch wrote last, with how long after serve started and how long
+        before this the watch took them, after how serve ended if it had (exit_text()); or why there are none. The
+        watch takes them every THREADS_EVERY_S, and a stalled file system holds up their writing alone: the stacks
+        written last may have been taken long before this."""
+        code = None if self.process is None else self.process.poll()
+        ended = "" if code is None else f"serve had ended ({exit_text(code)}); "
         try:
             with open(self.threads_file(), encoding="utf-8", errors="replace") as f:
-                written = f.read()
+                parts = TAKEN_AT.split(f.read())  # what came first, then each time's when and what came after it
         except OSError as error:
-            return f"none ({error})"
-        if "Timeout (" not in written:  # what faulthandler writes first, each time
-            return "none written yet"
-        last = written.rpartition("Timeout (")[2].partition(")!\n")[2]
-        return f"after {written.count('Timeout (') * THREADS_EVERY_S} s,\n{last}"
+            return f"{ended}none ({error})"
+        if len(parts) < 3:
+            return f"{ended}none written yet"
+        taken = float(parts[-2])  # rounded to the millisecond: a read at once may come a hair before it, never less
+        after, age = max(0.0, taken - self.started), max(0.0, time.time() - taken)
+        return f"{ended}{after:.0f} s after serve started, taken {age:.1f} s before this,\n{parts[-1]}"
 
     def stop(self):
         """Ends the server and returns everything it printed."""
@@ -283,8 +328,10 @@ class CakeServer:
     def remove(self):
         """Stops the server, closes its output pipe and deletes its folders, each step even when one before it failed:
         the first error goes on, with any later one noted on it. A server stop() does not end in time is killed. A
-        folder that cannot be deleted (on Windows another program may still hold a file in it) is left in the
-        temporary folder: not the test's error."""
+        serve that crashed (crashed()), by itself or as it stopped, is an error, with its exit code and where its
+        threads were: the traces a crash leaves. A folder is tried again for a moment on Windows, where another program
+        may still hold a file in it (temp_folders.delete()); one still there is not this call's error, but the run's
+        check (tests/temp_folders.py) fails the run when it ends, naming the folder."""
         errors = []
         if self.process is not None and self.process.poll() is None:
             try:
@@ -296,14 +343,18 @@ class CakeServer:
                     self.process.wait(timeout=START_TIMEOUT_S)
                 except BaseException as also:
                     errors.append(also)
+        if self.process is not None and crashed(self.process.returncode):  # terminate() and kill() give no crash's
+            errors.append(RuntimeError(f"agentcake serve crashed while the tests used it: {self.threads()}"))
         if self.process is not None:
             try:
                 self.process.stdout.close()  # stop() closed it; a server that ended by itself left it open
             except BaseException as error:
                 errors.append(error)
+            if self.process.poll() is not None:
+                temp_folders.stopped(self.process)
         for folder in (self.home, self.pages, self.watch):
             if folder is not None:
-                shutil.rmtree(folder, ignore_errors=True)
+                temp_folders.delete(folder)
         for later in errors[1:]:
             errors[0].add_note(f"then, cleaning up: {later!r}")
         if errors:

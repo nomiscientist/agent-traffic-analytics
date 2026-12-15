@@ -1,17 +1,18 @@
-"""docker-compose.yml and deploy/Caddyfile, the subdomain route's deploy files, against the code they front.
+"""docker-compose.yml, deploy/Caddyfile and deploy/compose.caddyfile, the subdomain route's deploy files, against the
+code they front.
 
     python3 -I -m unittest discover -s tests -p test_deploy_route.py -v      (from the AgentCake folder)
 
-test_server_docs.py checks that the two files do what SERVER.md says. This file checks them against AgentCake itself.
-Compose restarts both services and caps AgentCake's memory, mounts the Caddyfile read-only, and keeps one project
-name, so a later release folder takes over the same containers instead of starting a second Caddy next to the first.
-The Caddyfile forwards the page script and collect, below the path prefix, to the public listener that the home page's
-"On a server" settings set, and its site address is the one that tab's install command replaces. It writes the
-visitor's address and the HTTP version into the headers AgentCake trusts, and never sets and removes the same one. It
-trusts exactly the Cloudflare ranges of the bundled lists, and keeps no access log. When a Caddy is at hand (CAKE_CADDY,
-or caddy on PATH), the real Caddy also reads the file (`caddy adapt`, `caddy fmt`) and runs copies of it in front of a
-stand-in for AgentCake on 127.0.0.1; through them the page script, which AgentCake gzips for a browser that accepts
-gzip, comes back as AgentCake sent it.
+test_server_docs.py checks that the files do what SERVER.md says, test_deploy_caddy_scope.py that AgentCake's Caddyfile
+changes nothing for the other sites of a Caddy. This file checks them against AgentCake itself. Compose restarts both
+services and caps AgentCake's memory, mounts both Caddyfiles read-only, and keeps one project name, so a later release
+folder takes over the same containers instead of starting a second Caddy next to the first. The Caddyfile forwards the
+page script and collect, below the path prefix, to the public listener that the home page's "On a server" settings
+set, and its site address is the one that tab's install command replaces. It writes the visitor's address and the HTTP
+version into the headers AgentCake trusts, and never sets and removes the same one; it keeps no access log. Compose's
+Caddy cuts off a slow client. When a Caddy is at hand (CAKE_CADDY, or caddy on PATH), the real Caddy also reads the
+file (`caddy adapt`, `caddy fmt`) and runs copies of it in front of a stand-in for AgentCake on 127.0.0.1; through them
+the page script, which AgentCake gzips for a browser that accepts gzip, comes back as AgentCake sent it.
 """
 import gzip
 import http.server
@@ -32,11 +33,11 @@ from unittest import mock
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(TESTS), TESTS]
-from agentcake import netfacts, routes, site_setup, wording  # noqa: E402  (needs the path above)
+from agentcake import config, netfacts, routes, site_setup, wording  # noqa: E402  (needs the path above)
 from agentcake.detect import lists  # noqa: E402
 from cake_server import ROOT, read  # noqa: E402
-from deploy_files import (CADDYFILE, caddyfile_directives, compose_file, directives, server_settings,  # noqa: E402
-                          unit_file)
+from deploy_files import (CADDYFILE, COMPOSE_CADDYFILE, agentcake_proxies, caddy_bytes,  # noqa: E402
+                          caddyfile_directives, compose_file, directives, server_settings, unit_file)
 
 SED = re.compile(r"s/\^([^/ ]+) \{/([^/ ]+) \{/")  # the install command's sed expression: s/^<from> {/<to> {/
 CLOUDFLARE = "cloudflare"  # the bundled lists' entry (agentcake/data/lists/ip_ranges.json)
@@ -92,9 +93,10 @@ class Compose(unittest.TestCase):
         self.assertTrue(unit_file()["Service"]["MemoryMax"])
         self.assertEqual(unit_file()["Service"].get("OOMPolicy"), "continue")
 
-    def test_caddy_cannot_change_its_caddyfile(self):
-        caddyfile = os.path.relpath(CADDYFILE, ROOT).replace(os.sep, "/")  # as the compose file writes it
-        self.assertIn(f"./{caddyfile}:/etc/caddy/Caddyfile:ro", self.services["caddy"]["volumes"])
+    def test_caddy_cannot_change_its_caddyfiles(self):
+        for path, target in ((COMPOSE_CADDYFILE, "Caddyfile"), (CADDYFILE, "agentcake.caddyfile")):
+            mounted = os.path.relpath(path, ROOT).replace(os.sep, "/")  # as the compose file writes it
+            self.assertIn(f"./{mounted}:/etc/caddy/{target}:ro", self.services["caddy"]["volumes"])
 
     def test_each_services_log_is_capped_on_disk(self):
         """Docker's json-file driver keeps a container's log in one file with no limit (max-size -1, max-file 1,
@@ -118,25 +120,40 @@ class Caddyfile(unittest.TestCase):
     def setUpClass(cls):
         found = caddyfile_directives()
         cls.found = found
-        cls.globals = next(d for d in found if d.tokens == ())
+        cls.globals = next(d for d in caddyfile_directives(COMPOSE_CADDYFILE) if d.tokens == ())  # Compose's Caddy
         cls.site = next(d for d in found if d.tokens != ())
         cls.settings = server_settings()
 
     def proxy(self):
+        """The `handle @matcher` block that holds the proxies, and the proxy for a request from anywhere but
+        Cloudflare's ranges (the other, test_deploy_caddy_scope.py, differs from it in the visitor's address only)."""
         (proxied,) = [h for h in directives(self.site.block, "handle") if len(h.tokens) == 2]
-        (proxy,) = directives(proxied.block, "reverse_proxy")
-        return proxied, proxy
+        return proxied, agentcake_proxies(self.site)["others"]
 
     def header_up(self):
         return [d.tokens[1:] for d in directives(self.proxy()[1].block, "header_up")]
 
-    def test_a_client_too_slow_to_send_its_request_is_cut_off_at_caddy(self):
+    def test_caddy_reads_each_upload_whole_before_it_passes_it_on(self):
+        """AgentCake answers each connection in a thread of its own, at most max_connections at once
+        (listener_cap.py), and by default Caddy passes a body on as it arrives: a client that sends its body slowly
+        would hold one of those places for up to read_body's minute, and fresh ones again after it. Read whole first
+        (request_buffers, Caddy's documentation: reverse_proxy), it holds a connection to Caddy only. Every upload the
+        public listener takes (public_max_body_bytes) fits the buffer; the dashboard's block, turned on (its lines
+        without "#dashboard "), has the same: its listener has the same cap, and the same largest body."""
+        turned_on = caddyfile_directives(text=re.sub(r"(?m)^#dashboard ", "", read(CADDYFILE)))
+        (dashboard,) = [d for d in turned_on if d.tokens and d.tokens[0].startswith("agentcake.")]
+        for proxy in (*agentcake_proxies(self.site).values(), *directives(dashboard.block, "reverse_proxy")):
+            (buffers,) = directives(proxy.block, "request_buffers")
+            self.assertGreaterEqual(caddy_bytes(buffers.tokens[1]), config.DEFAULTS["public_max_body_bytes"])
+
+    def test_a_client_too_slow_to_send_its_request_is_cut_off_at_composes_caddy(self):
         """A request's headers are due within read_header and its body within read_body, and a kept-alive connection
         waits idle for the next request at most that long (Caddy's documentation: the servers option timeouts): over
-        HTTP/1.1 and HTTP/2, a client that sends a byte now and then holds no connection to Caddy. Over HTTP/3, which
-        is not Go's own server, these are not counted on; AgentCake drops such a client itself
-        (test_server_slow_clients.py). A cake.js upload is at most batch.max_bytes (data/cakejs.json): read_body's
-        minute allows it under 1 KB a second."""
+        HTTP/1.1 and HTTP/2, a client that sends a byte now and then holds no connection to Caddy for long; AgentCake
+        drops one itself too (test_server_slow_clients.py). A cake.js upload is at most batch.max_bytes
+        (data/cakejs.json): read_body's minute allows it under 1 KB a second. Since 2.11.6 Caddy applies read_body to
+        an upload over HTTP/3 too, as a deadline on its reads (http.ResponseController); read_header holds for
+        HTTP/1.1 and HTTP/2 only. Global options, so in Compose's own Caddyfile only."""
         (servers,) = directives(self.globals.block, "servers")
         (timeouts,) = directives(servers.block, "timeouts")
         self.assertEqual({d.tokens[0]: d.tokens[1:] for d in timeouts.block},
@@ -156,13 +173,6 @@ class Caddyfile(unittest.TestCase):
         written = {tokens[0] for tokens in self.header_up() if not tokens[0].startswith("-")}
         removed = {tokens[0][1:] for tokens in self.header_up() if tokens[0].startswith("-")}
         self.assertEqual(written & removed, set())
-
-    def test_cloudflares_proxies_are_trusted_exactly_as_the_bundled_lists_have_them(self):
-        (servers,) = directives(self.globals.block, "servers")
-        (trusted,) = directives(servers.block, "trusted_proxies", "static")
-        self.assertEqual(list(trusted.tokens[2:]), cloudflare_ranges())
-        self.assertEqual([d.tokens for d in directives(servers.block, "client_ip_headers")],
-                         [("client_ip_headers", "CF-Connecting-IP")])
 
     def test_the_site_address_is_the_one_the_home_pages_install_command_replaces(self):
         (sed,) = [line for line in install_commands() if line.startswith("sed ")]
@@ -238,9 +248,9 @@ class RealCaddy(unittest.TestCase):
             port = free_port()
             text = read(CADDYFILE).replace(f"\n{site} {{", f"\nhttp://{site}:{port} {{")
             text = text.replace(server_settings()["public_listen"], f"127.0.0.1:{cls.upstream.server_port}")
-            text = text.replace("{\n\tservers {", "{\n\tadmin off\n\tservers {", 1)  # no admin endpoint on :2019
+            text = "{\n\tadmin off\n}\n" + text  # its own global options: no admin endpoint on :2019
             if name == "cloudflare":
-                text = text.replace("trusted_proxies static ", "trusted_proxies static 127.0.0.1/32 ")
+                text = text.replace("\n\t\tremote_ip ", "\n\t\tremote_ip 127.0.0.1/32 ", 1)
             path = os.path.join(cls.folder, f"Caddyfile.{name}")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -333,9 +343,11 @@ class RealCaddy(unittest.TestCase):
             self.assertNotIn(name.lower(), received)
 
     def test_behind_cloudflares_proxy_the_visitor_is_cf_connecting_ip(self):
-        received = self.ask(server_settings()["path_prefix"] + site_setup.SCRIPT_PATH,
-                            headers={"CF-Connecting-IP": "198.51.100.7"}, copy=self.as_cloudflare)[1]["headers"]
-        self.assertEqual(received[netfacts.lb_headers()["ip"].lower()], "198.51.100.7")
+        """Without the header, a request from Cloudflare's ranges is named by the address it came from."""
+        path, ip = server_settings()["path_prefix"] + site_setup.SCRIPT_PATH, netfacts.lb_headers()["ip"].lower()
+        for headers, visitor in (({"CF-Connecting-IP": "198.51.100.7"}, "198.51.100.7"), ({}, "127.0.0.1")):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.ask(path, headers=headers, copy=self.as_cloudflare)[1]["headers"][ip], visitor)
 
     def test_the_page_script_reaches_a_browser_gzipped_as_agentcake_sent_it(self):
         """AgentCake gzips the page script itself for a browser that accepts it (script_response.py), so Caddy has

@@ -82,16 +82,17 @@ class Lock:
         with self._changed:
             return len(self._waiting)
 
-    def after_waiting(self):
+    def after_waiting(self, timeout_s=None, published=True):
         """Return once each thread waiting for it now has had it or given up, and each request serving now (but this
-        thread's own) has ended. Those that come meanwhile have their turn before the next in_turn()."""
+        thread's own) has ended, or timeout_s has passed: whether they had. Those that come meanwhile have their turn
+        before the next in_turn(). published: in_turn's, which takes the lock after (waits_for_this tells them)."""
         with self._changed:
             there = (self._waiting | self._serving) - self._own()
-            self._awaited = frozenset(there)
+            self._awaited = frozenset(there) if published else self._awaited
             try:
-                self._changed.wait_for(lambda: not there & (self._waiting | self._serving))
+                return self._changed.wait_for(lambda: not there & (self._waiting | self._serving), timeout_s)
             finally:
-                self._awaited = frozenset()
+                self._awaited = frozenset() if published else self._awaited
 
     def waits_for_this(self):
         """Whether a thread in after_waiting() waits now for a request this thread serves (serving()): it goes on only
@@ -173,7 +174,8 @@ ADDED_COLUMNS = {"sessions": (("origin", "TEXT DEFAULT 'site'"),  # 0.3.2: site 
                                  ("visit_id", "TEXT"), ("window_id", "TEXT"),  # 0.6.2: its visit, its tab (w)
                                  ("browser_session", "TEXT")),  # 0.6.2: the browser session id (bs) it carried
                  "visits": (("intent", "TEXT"), ("intent_detail", "TEXT"), ("intent_basis", "TEXT"),  # 0.6.5
-                            ("intent_rev", "INT DEFAULT 0")),
+                            ("intent_rev", "INT DEFAULT 0"), ("active_ms", "REAL"), ("total_ms", "REAL"),
+                            ("time_basis", "TEXT"), ("time_rev", "INT DEFAULT 0")),  # 0.6.7: kept time, active_ms on
                  # 0.6.5's own: the account's email address, for a cake.db a candidate of 0.6.5 set up before it
                  "dashboard_password": (("email", "TEXT"),)}
 # The tables whose rows belong to a session: every table with a session_id column, as the database has them now.
@@ -227,15 +229,18 @@ def _set_up_once(con, timeout_s):
     mode a set-up begins with turns a read lock into a write lock, and SQLite does not wait for that (two connections
     could wait for each other forever): meeting another process's set-up as it writes, it answers "database is locked"
     at once, whatever the busy timeout. The set-up then waits for the writer, looks at the version again and tries
-    again, until timeout_s (db_timeout_s) has passed."""
+    again, until timeout_s (db_timeout_s) has passed, as when it read the tables before another writer changed them."""
     with SETTING_UP:
         give_up_at = time.monotonic() + timeout_s
         while not _is_set_up(con):
+            seen = con.execute("PRAGMA schema_version").fetchone()[0]  # SQLite's: a schema change committed changes it
             try:
                 _set_up(con)
                 return
             except sqlite3.OperationalError as error:
-                if not _is_locked(error) or time.monotonic() >= give_up_at:
+                con.rollback()  # cut short within its transaction, it keeps nothing of it (outside one: nothing to do)
+                stale = con.execute("PRAGMA schema_version").fetchone()[0] != seen  # a column it adds may be there
+                if not (_is_locked(error) or stale) or time.monotonic() >= give_up_at:
                     raise
             _wait_for_writer(con)
 
@@ -254,18 +259,15 @@ def _wait_for_writer(con):
 
 
 def _set_up(con):
-    """A new database, or one an older cake (or a cake with another schema) set up: WAL mode, the newer columns of the
-    tables it has, then the tables and indexes of schema.sql (an index may be on a newer column: the column comes
-    first), then the version, last, so that a setup cut short runs again. A table schema.sql makes is made with every
-    column."""
+    """A new database, or one an older cake (or a cake with another schema) set up: WAL mode, then in one transaction
+    the newer columns of the tables it has (schema.sql makes a table with every column), schema.sql (an index may be
+    on a newer column) and the version. Others see it as it was until it commits; cut short, it is left as it was."""
     con.execute("PRAGMA journal_mode=WAL")  # kept in the file: every later connection is in WAL mode too
+    script = "BEGIN IMMEDIATE;\n"  # after the journal mode, which a transaction may not change
     for table, added in ADDED_COLUMNS.items():
         cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
-        for col, typ in added:
-            if cols and col not in cols:
-                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
-    con.executescript(SCHEMA)
-    con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        script += "".join(f"ALTER TABLE {table} ADD COLUMN {c} {typ};\n" for c, typ in added if cols and c not in cols)
+    con.executescript(f"{script}{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;")
 
 
 def prune(con, days, now_ms=None):
@@ -313,32 +315,39 @@ def loop_in_turn():
 
 @contextlib.contextmanager
 def serving():
-    """Within it a request takes LOCK several times in a row, and in_turn() waits for it to end (the module
-    docstring)."""
+    """Within it a request takes LOCK several times in a row; in_turn() waits for it to end (the module docstring)."""
     with LOCK.serving():
         yield
 
 
 def answered(method, view):
     """view(), for a GET within serving(): a page, or what one shows, may take LOCK more than once (the judging of its
-    stale sessions, then what it fills in), and a loop judging in turn takes no turn in between. Both listeners of the
-    dashboard (server.py, dashboard_server.py) answer through it; a POST is answered as before."""
+    stale sessions, then what it fills in, the times it keeps), and a loop judging in turn takes no turn in between.
+    Both listeners of the dashboard (server.py, dashboard_server.py) answer through it; a POST is answered as before."""
     if method != "GET":
         return view()
     with serving():
         return view()
 
 
-def locked(work):
-    """work(con) under LOCK, on a connection of its own, committed after it: what work returned."""
-    with LOCK:
-        con = db()
-        try:
+def locked(work, wait=True):
+    """work(con) under LOCK, on a connection of its own, committed after it: what work returned. Without wait (a write
+    that only spares later work: visit_time.keep), only if that waits for nothing, LOCK free now and no other process
+    writing (busy timeout 0); else None at once, nothing written."""
+    if not LOCK.acquire(blocking=wait):
+        return None
+    try:
+        with contextlib.closing(db()) as con:  # what was not committed is rolled back as it closes
+            if not wait:
+                con.execute("PRAGMA busy_timeout = 0")
             out = work(con)
             con.commit()
             return out
-        finally:
-            con.close()
+    except sqlite3.OperationalError as error:
+        if wait or not _is_locked(error):
+            raise
+    finally:
+        LOCK.release()
 
 
 def parts(values):

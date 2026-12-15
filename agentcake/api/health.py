@@ -10,15 +10,17 @@ places: where visitors' countries, regions and cities come from (places.answer, 
 geoip.status): on a server without the city database, source "missing" and the command that downloads it; and
 updates: whether the lists and the city database are updated once a month, the last update and the failed runs in a
 row (updates.status); and memory: what serve holds and the most it may hold (on Linux; None elsewhere), the restarts
-its watch made and the last time it freed memory (liveness.status: doctor warns near the limit, and of a recent
-restart).
+its watch made, the last time it freed memory, and until when its background work waits after restarts in a row
+(liveness.status, restart_loop.py: doctor warns near the limit, of a recent restart, and of the wait); and judging:
+how many sessions it set aside because judging them stopped it again and again, as their data and judge stand, and
+how many of them at its memory limit (judge_stops.waiting: doctor warns of each).
 Like every /api answer it is for this computer only (answers.local_only).
 /healthz answers the load balancer's health check: "ok", nothing about the data.
 """
 import os
 from http import HTTPStatus
 
-from agentcake import __version__, address_check, config, geoip, liveness, paths, store, updates
+from agentcake import __version__, address_check, config, geoip, judge_stops, liveness, paths, store, updates
 from agentcake.api import answers, places
 from agentcake.responses import TEXT, Response
 from agentcake.space import space_status
@@ -33,6 +35,7 @@ def view(request):
             "FROM sessions").fetchone()
         space = space_status(con, c)
         checked = address_check.current(con, c)
+        set_aside = judge_stops.waiting(con)  # {"set_aside", "at_memory_limit"}
     finally:
         con.close()
     return answers.ok({"ok": True, "version": __version__, "pid": os.getpid(), "home": paths.home(),
@@ -41,7 +44,7 @@ def view(request):
                        "space": space, "address_check": checked,
                        "places": dict(places.answer(c), update_command=places.update_command(),
                                       database=geoip.status()),
-                       "updates": updates.status(c), "memory": liveness.status()})
+                       "updates": updates.status(c), "memory": liveness.status(), "judging": set_aside})
 
 
 def healthz(request):

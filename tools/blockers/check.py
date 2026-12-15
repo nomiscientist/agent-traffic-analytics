@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -35,8 +36,12 @@ OK, BLOCKED, UNDECIDED = 0, 1, 2
 
 def fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as answer:
-        return answer.read()
+    try:
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as answer:
+            return answer.read()
+    except urllib.error.HTTPError as error:  # an error answer: raised with its status, its body not read
+        error.close()
+        raise
 
 
 def download_lists(conf, folder):

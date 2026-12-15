@@ -3,3 +3,4 @@ __pycache__/
 # tools/release.py writes the release here; tools/releasing/node_modules/ is its pinned esbuild (npm ci)
 /dist/
 node_modules/
+config.bat

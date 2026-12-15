@@ -272,7 +272,18 @@ def server_checks(c, reached, base):
             (text("doctor_page"), page_status == HTTPStatus.OK,
              text("doctor_page_info", base=base, status=page_status)),
             (text("doctor_script"), script_ok, text("doctor_script_info", base=base, status=script_status)),
-            (text("doctor_visit"), selfcheck + real > 0, text("doctor_visit_info", selfcheck=selfcheck, real=real))]
+            (text("doctor_visit"), selfcheck + real > 0,
+             text("doctor_visit_info", selfcheck=selfcheck, real=real))] + judging_checks(health)
+
+
+def judging_checks(health):
+    """A WARN for the sessions the server set aside because judging them stopped it again and again (/api/health's
+    judging, judge_stops.py), with what to do: for those at its memory limit, raise the limit; for the others, none."""
+    found = health.get("judging") or {}  # an AgentCake before 0.6.7: none
+    count, memory = found.get("set_aside") or 0, found.get("at_memory_limit") or 0
+    times = load("data/files.json")["judge_stops"]["in_a_row"]
+    return [(text("doctor_classify"), WARN, text(said, count=n, times=times))
+            for said, n in (("doctor_classify_memory", memory), ("doctor_classify_stopped", count - memory)) if n > 0]
 
 
 def site_checks(c, folder, url):

@@ -24,10 +24,12 @@ OwnFolder is a BaseException, as KeyboardInterrupt is, so that no `except Except
 twice under two names, the second copy keeps the first one's real paths.home and STARTED_WITH.
 """
 import atexit
+import gc
 import os
 import shutil
 import sys
 import tempfile
+import weakref
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -84,10 +86,34 @@ def require():
 
 def scratch(add_cleanup, prefix="cake-test-"):
     """A new scratch folder as CAKE_HOME until add_cleanup's cleanups run (unittest.addModuleCleanup in setUpModule,
-    cls.addClassCleanup in setUpClass, self.addCleanup in a test), then deleted; returns the folder."""
+    cls.addClassCleanup in setUpClass, self.addCleanup in a test), then deleted (temp_folders.delete(), which tries
+    again on Windows); returns the folder."""
     folder = tempfile.mkdtemp(prefix=prefix)
-    add_cleanup(shutil.rmtree, folder, True)
+    add_cleanup(temp_folders.delete, folder)
+    add_cleanup(let_go, folder)  # cleanups run last added first: before the folder is deleted
     return home_at(add_cleanup, folder)
+
+
+def let_go(folder):
+    """This process lets go of the files AgentCake keeps open in folder, so that the folder can be deleted: geoip keeps
+    each city database it opened mapped (mmap), and Windows deletes no mapped file (WinError 32). For a cleanup that
+    runs before the folder is deleted (scratch() adds one); geoip is asked only when it has been imported. A database
+    that something still holds after that is in a reference cycle (the error of an update that failed keeps the frame
+    that opened it): a collection ends it, which runs only then."""
+    geoip = sys.modules.get("agentcake.geoip")
+    if geoip is None:
+        return
+    inside = os.path.normcase(os.path.abspath(folder))
+    held = []
+    for opened in geoip._OPENED.copy():  # noqa: SLF001 (its cache of open databases)
+        place = os.path.normcase(os.path.abspath(opened))
+        if place == inside or place.startswith(inside + os.sep):
+            found = geoip._OPENED.pop(opened, None)  # noqa: SLF001
+            if found is not None and isinstance(found.found, geoip.Database):
+                held.append(weakref.ref(found.found))
+            found = None
+    if any(database() is not None for database in held):
+        gc.collect()
 
 
 def home_at(add_cleanup, folder):
@@ -129,5 +155,14 @@ if any(own(os.environ[name]) for name in TEMPORARY if os.environ.get(name)):
     sys.stderr.flush()
     os._exit(STOPPED)
 if own(os.environ.get(VARIABLE)):
-    os.environ[VARIABLE] = tempfile.mkdtemp(prefix="cake-tests-")
+    # the run's own data folder, which no test makes: made with the mkdtemp that tests/temp_folders.py does not watch
+    unwatched = getattr(tempfile.mkdtemp, "__dict__", {}).get("real", tempfile.mkdtemp)
+    os.environ[VARIABLE] = unwatched(prefix="cake-tests-")
     atexit.register(shutil.rmtree, os.environ[VARIABLE], True)
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import shown_warnings  # noqa: E402
+import temp_folders  # noqa: E402
+
+temp_folders.watch()  # from here on, a run that leaves a temporary folder behind fails (tests/temp_folders.py)
+shown_warnings.watch()  # and so does a run that shows a warning (tests/shown_warnings.py)

@@ -52,7 +52,8 @@ def esbuild_command(tree, settings):
     commands.run(rules["install"], tools_folder, tree)
     executable = os.path.join(tools_folder, rules["esbuild"])
     if not os.path.isfile(executable):
-        raise ReleaseError(f"esbuild is not in {rules['tools_folder']} after npm ci: cake.js cannot be minified")
+        raise ReleaseError(f"esbuild is not in {rules['tools_folder']} after {' '.join(rules['install'])}: "
+                           "cake.js cannot be minified")
     installed = commands.output([executable, "--version"], "", tools_folder).strip()
     if installed != pinned_esbuild(tools_folder):
         raise ReleaseError(f"esbuild {installed} was installed, package.json pins {pinned_esbuild(tools_folder)}")

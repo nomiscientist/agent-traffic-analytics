@@ -8,7 +8,8 @@ sources.json. Nothing in this module opens a connection. `agentcake lists update
 (agentcake/updates.py), write a dated copy under <CAKE_HOME>/lists/, which is used while it is at least as new as the
 release's own and this version's list build made it (lists_recipe: an update an older version made waits for one).
 
-    Lists.load(bundled_dir, user_root) -> the snapshot in use (the release's own folder is parsed once per process)
+    Lists.load(bundled_dir, user_root, reuse=None) -> the snapshot in use (the release's own folder is parsed once per
+                            process, and a dated copy that `reuse` was read from is not read again while unchanged)
     current()            -> the same for this CAKE_HOME, kept for the process until an update changes it
     .match_ua(ua)        -> {id, name, operator, category: agent | bot, kind, kind_label, row, evidence, sources,
                              browser, by_design, matched} for a declared name (browser: its kind names a browser
@@ -27,21 +28,22 @@ release's own and this version's list build made it (lists_recipe: an update an 
 
 An address is looked up and dropped: no result, cache or attribute keeps it.
 
-The token, versioned and exact matches follow botscent's contract section 6 and src/server/tokens.ts
-(github.com/nalinbhardwaj/botscent, 7f948003, MIT), rewritten here; the boundary characters come from names.json.
+How a name shows in a User-Agent, botscent's token matching rewritten, is lists_tokens.py's.
 """
-import bisect
 import copy
 import datetime
 import functools
-import ipaddress
 import json
 import os
 import re
+import sys
+import threading
+from collections import namedtuple
 
-from agentcake import datafiles, paths
-from agentcake.detect import lists_compat, lists_recipe
-from agentcake.detect.lists_spans import network_span
+from agentcake import datafiles, failure_wait, paths
+from agentcake.detect import lists_compat, lists_entries, lists_recipe
+from agentcake.detect.lists_spans import Range, address, network_span
+from agentcake.detect.lists_tokens import Pattern, inside
 
 BUNDLED_DIR = os.path.join(paths.PACKAGE_DIR, "data", "lists")
 SOURCES_FILE = os.path.join(BUNDLED_DIR, "sources.json")
@@ -50,82 +52,24 @@ SNAPSHOT_FILES = ("names.json", "ip_ranges.json", "signers.json", "keys.json")
 PUBLISHED_KINDS = ("agent", "bot")
 NETWORK_KINDS = ("relay", "cdn", "cloud")
 DATED_DIR = re.compile(r"\d{4}-\d{2}-\d{2}")
+TICK_S = datafiles.load("data/files.json")["timestamp_tick_s"]  # the longest step of a folder's time (current())
 
 
 class ListsError(Exception):
     """A snapshot folder is missing a file or holds one that cannot be read."""
 
 
+class Unreadable(ListsError):
+    """This computer could not read a file of it (too many open files, no permission yet): tried again (current())."""
+
+
 def _read_json(path):
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
-    except (OSError, ValueError, RecursionError) as error:  # RecursionError: JSON nested past a decoder that recurses
-        raise ListsError(f"{path}: {error}") from error
-
-
-class _Pattern:
-    """One way a name shows in a User-Agent; find() gives the (start, end) of the match or None."""
-
-    def __init__(self, spec, matching):
-        self.mode, self.text = spec["match"], spec["text"]
-        self.before, self.after = matching["token_before"], matching["token_after"]
-        self.regex = re.compile(self.text) if self.mode == "regex" else None
-
-    def find(self, ua):
-        if self.mode == "exact":
-            return (0, len(ua)) if ua == self.text else None
-        if self.mode == "prefix":
-            return (0, len(self.text)) if ua.startswith(self.text) else None
-        if self.mode == "regex":
-            found = self.regex.search(ua)
-            return found.span() if found else None
-        at = ua.find(self.text)
-        while at != -1:
-            end = at + len(self.text)
-            if self._bounded(ua[at - 1] if at else "", ua[end] if end < len(ua) else ""):
-                return at, end
-            at = ua.find(self.text, at + 1)
-        return None
-
-    def _bounded(self, previous, following):
-        if self.mode == "word":
-            return not previous.isalnum()
-        if previous and previous not in self.before:
-            return False
-        if self.mode == "versioned":
-            return following == "/"
-        return not following or following in self.after
-
-
-class _Range:
-    """One published list: sorted, merged [start, end] integers per IP version, for bisect."""
-
-    def __init__(self, spec):
-        self.id, self.label, self.kind = spec["id"], spec["label"], spec["kind"]
-        self.operator, self.verifies = spec.get("operator"), list(spec.get("verifies", []))
-        spans = {}
-        for block in spec.get("v4", []) + spec.get("v6", []):
-            version, first, last = network_span(block)
-            spans.setdefault(version, []).append((first, last))
-        self.blocks = {}
-        for version, pairs in spans.items():
-            merged = []
-            for start, end in sorted(pairs):
-                if merged and start <= merged[-1][1] + 1:
-                    merged[-1][1] = max(merged[-1][1], end)
-                else:
-                    merged.append([start, end])
-            self.blocks[version] = ([s for s, _ in merged], [e for _, e in merged])
-
-    def contains(self, version, number):
-        starts, ends = self.blocks.get(version, ((), ()))
-        i = bisect.bisect_right(starts, number) - 1
-        return i >= 0 and ends[i] >= number
-
-
-def _inside(span, other):
-    return span != other and other[0] <= span[0] and span[1] <= other[1]
+    except (OSError, MemoryError, ValueError, RecursionError) as error:  # RecursionError: JSON nested past a decoder
+        raise (Unreadable if failure_wait.this_computers(error) else ListsError)(  # that recurses
+            f"{path}: {str(error) or repr(error)}") from error
 
 
 def _as_kept(ua):
@@ -134,88 +78,66 @@ def _as_kept(ua):
     return ua[:datafiles.sizes()["max_chars"]["user_agent"]]
 
 
-def _address(value):
-    """(IP version, integer value) of an address, with ::ffff:a.b.c.d read as its IPv4; None if not an address."""
-    try:
-        address = ipaddress.ip_address(str(value).strip())
-    except ValueError:
-        return None
-    address = getattr(address, "ipv4_mapped", None) or address
-    return address.version, int(address)
-
-
 class Lists:
     """One snapshot of the lists: the release's own folder or one dated update."""
 
-    def __init__(self, files, kinds, location):
+    def __init__(self, files, kinds, location, signature=None):
         names, ranges = files["names.json"], files["ip_ranges.json"]
         self.built, self.schema, self.location, self.skipped = names["built"], names["schema"], location, []
+        self.unread = False  # whether this computer could not read a newer copy (load(), current())
+        self.signature = signature  # of the files it was read from (_signature): load() reuses it while they are so
         datetime.date.fromisoformat(self.built)  # a build date that is no date makes the snapshot unreadable (skipped)
         self._kinds = kinds["kinds"]
         self._names = lists_compat.canonical_names(names["names"], kinds.get("retired_ids", {}))
         self._named = lists_compat.named_ids(self._names)
-        self._matchers = [(entry, [_Pattern(p, names["matching"]) for p in entry["patterns"]])
+        self._matchers = [(entry, [Pattern(p, names["matching"]) for p in entry["patterns"]])
                           for entry in self._names.values() if entry["patterns"]]
         self._hints = [(hint, re.compile(hint["pattern"])) for hint in names["hints"]]
         self._platforms, self._sources = names["platforms"], names["sources"]
         self._raw_ranges = ranges["ranges"]
-        self._ranges = [_Range(spec) for spec in ranges["ranges"]]
+        self._ranges = [Range(spec) for spec in ranges["ranges"]]
         self._signers = files["signers.json"]["signers"]
         keys = files["keys.json"]
         self._keys, self._responses, self._keys_fetched_at = keys["directories"], keys["responses"], keys["fetched_at"]
 
     @classmethod
-    def from_dir(cls, directory, location):
+    def from_dir(cls, directory, location, signature=None):
         files = {name: _read_json(os.path.join(directory, name)) for name in SNAPSHOT_FILES}
         try:
             lists_recipe.check(files, own=location == "bundled")  # a dated copy another build made, or half of one
-            return cls(files, _read_json(KINDS_FILE), location)
+            return cls(files, _read_json(KINDS_FILE), location, signature)
         except (KeyError, TypeError, ValueError, re.error, OverflowError, RecursionError) as error:  # the last two: a
             raise ListsError(f"{directory}: {error!r}") from error  # source's pattern past re's repeat or nesting limit
 
     @classmethod
-    def load(cls, bundled_dir=BUNDLED_DIR, user_root=None):
-        """The release's lists, or the newest update under user_root when it is at least as new and readable."""
+    def load(cls, bundled_dir=BUNDLED_DIR, user_root=None, reuse=None):
+        """The release's lists, or the newest update under user_root when it is at least as new and readable; from a
+        copy whose files are those `reuse` was read from, as they were then, a shallow copy of `reuse` (its tables)."""
         bundled = _bundled(bundled_dir)
         if not user_root or not os.path.isdir(user_root):
             return bundled
-        skipped = []
+        skipped, unread = [], False
         for name in sorted(os.listdir(user_root), reverse=True):
             folder = os.path.join(user_root, name)
             if not DATED_DIR.fullmatch(name) or not os.path.isdir(folder):
                 continue
+            signature = _signature(folder)  # taken before reading, so a copy written in meanwhile is read again
             try:
-                candidate = cls.from_dir(folder, folder)
+                same = reuse is not None and signature is not None and (reuse.location, reuse.signature) == (
+                    folder, signature)
+                candidate = copy.copy(reuse) if same else cls.from_dir(folder, folder, signature)
             except ListsError as error:
                 skipped.append(str(error))
+                unread = unread or isinstance(error, Unreadable)
                 continue
             if candidate.schema == bundled.schema and candidate.built >= bundled.built:
-                candidate.skipped = skipped
+                candidate.skipped, candidate.unread = skipped, unread
                 return candidate
             break
-        bundled.skipped = skipped
+        bundled.skipped, bundled.unread = skipped, unread
         return bundled
 
     # names ---------------------------------------------------------------------------------------------------------
-
-    def _describe(self, entry, matched=None):
-        kind = self._kinds[entry["kind"]]
-        return {"id": entry["id"], "name": entry["name"], "operator": entry.get("operator"),
-                "category": kind["category"], "kind": entry["kind"], "kind_label": kind["label"],
-                "row": kind.get("row"), "evidence": entry.get("evidence", "listed"), "sources": list(entry["sources"]),
-                "browser": bool(kind.get("browser")), "by_design": list(entry.get("by_design", ())), "matched": matched}
-
-    def _conflict(self, entries):
-        """Several names declared at once name none; category and kind stay when they all agree."""
-        kinds = {entry["kind"] for entry in entries}
-        categories = {self._kinds[kind]["category"] for kind in kinds}
-        kind = kinds.pop() if len(kinds) == 1 else None
-        return {"id": None, "name": None, "operator": None,
-                "category": categories.pop() if len(categories) == 1 else None, "kind": kind,
-                "kind_label": self._kinds[kind]["label"] if kind else None,
-                "row": self._kinds[kind].get("row") if kind else None, "evidence": "conflict",
-                "sources": sorted({s for entry in entries for s in entry["sources"]}), "browser": False,
-                "by_design": [], "matched": None, "conflict": sorted(entry["id"] for entry in entries)}
 
     def match_ua(self, ua):
         """The name a User-Agent declares. A match inside a longer one gives way to it (Googlebot-Image over
@@ -227,20 +149,20 @@ class Lists:
             spans = [span for span in (p.find(ua) for p in patterns) if span]
             if spans:
                 hits.append((max(spans, key=lambda s: s[1] - s[0]), entry))
-        hits = [(span, entry) for span, entry in hits if not any(_inside(span, other) for other, _ in hits)]
+        hits = [(span, entry) for span, entry in hits if not any(inside(span, other) for other, _ in hits)]
         specific = [hit for hit in hits if not self._kinds[hit[1]["kind"]].get("generic")]
         hits = specific or hits
         if not hits:
             return None
         if len({entry["id"] for _, entry in hits}) == 1:
             span, entry = hits[0]
-            return self._describe(entry, ua[span[0]:span[1]])
-        return self._conflict([entry for _, entry in hits])
+            return lists_entries.describe(self._kinds, entry, ua[span[0]:span[1]])
+        return lists_entries.conflict(self._kinds, [entry for _, entry in hits])
 
     def name(self, list_id):
         """What a list id stands for, whichever layer found it (User-Agent, signer, page rule)."""
         entry = self._names.get(list_id)
-        return self._describe(entry) if entry else None
+        return lists_entries.describe(self._kinds, entry) if entry else None
 
     def named(self, kept):
         """What name() gives for the entry a name a verdict kept stands for (lists_compat.named_ids), or None."""
@@ -274,7 +196,7 @@ class Lists:
 
     def match_ip(self, value):
         """Every published agent or bot range holding the address, and whether it is a relay, a CDN or a cloud."""
-        parsed = _address(value)
+        parsed = address(value)
         if parsed is None:
             return None
         found = {"range": None, "range_id": None, "range_kind": None, "operator": None, "verifies": [], "ranges": [],
@@ -295,7 +217,7 @@ class Lists:
 
     def first_range(self, value):
         """(label, kind) of the first range of any kind holding the address: 0.3.3's published_range()."""
-        parsed = _address(value)
+        parsed = address(value)
         return next(((b.label, b.kind) for b in self._ranges if b.contains(*parsed)), None) if parsed else None
 
     def raw_ranges(self):
@@ -366,21 +288,34 @@ def _bundled(directory):
 
 
 def _signature(directory):
-    """(size, modification time) of each file a snapshot is parsed from, or None when one cannot be read."""
+    """(inode, size, modification time) of each file a snapshot is parsed from, or None when one cannot be read: a copy
+    renamed in its place (lists_build._swap) or a file written again changes it, another program's file beside not."""
     files = [os.path.join(directory, name) for name in SNAPSHOT_FILES] + [KINDS_FILE]
     try:
-        return tuple((stat.st_size, stat.st_mtime_ns) for stat in map(os.stat, files))
+        return tuple((stat.st_ino, stat.st_size, stat.st_mtime_ns) for stat in map(os.stat, files))
     except OSError:
         return None
 
 
-_CURRENT = {}  # user_root -> (that folder's (inode, modification time) when it was read, the Lists in use)
+# the lists in use for a user_root: the folder's (inode, mtime) when read, the Lists, when they are read again if they
+# are (current()), and the wait after this computer's failure and its end, if any
+_InUse = namedtuple("_InUse", "state lists again_at wait retry_at")
+_CURRENT = {}  # user_root -> _InUse
+_READING = threading.Lock()  # one call reads the lists at a time
 
 
 def current():
-    """The lists in use for this CAKE_HOME, kept for the process and read again once an update renamed a new copy into
-    its folder (lists_build.write_snapshot) from another process (the one `agentcake serve` starts for the monthly
-    update, or `agentcake lists update`), as geoip.py notices a new city database: no restart is needed."""
+    """The lists in use for this CAKE_HOME, kept for the process and read again once another process (the monthly
+    update, `agentcake lists update`) renamed a new copy into its folder (lists_build.write_snapshot), as geoip.py
+    notices a new city database, and once more a timestamp tick (TICK_S) after the first read of each state of the
+    folder, whatever its time says: a change in the tick of the state read can leave its time as it was (as git reads
+    again a file whose time is not older than its index: "racy git"). They stay the same object until another copy is
+    read (collect.py keeps its verifier for them): the copy in use is not read again while its files are as they were
+    (Lists.load's reuse), and a read that skipped a copy keeps them in place of lists that Lists.load ranks below them,
+    while their copy is there; they say what it found (skipped, unread). A copy or folder this computer could not read
+    is tried again by one call once failure_wait's wait is over (the read a tick later is no try); one that fails for a
+    reason of its own waits for an update. A folder's failure is logged once, and again by a new run, which uses the
+    release's lists until it can list the folder."""
     root = user_root()
     try:  # taken before reading, so a copy renamed in meanwhile is read at the next call
         found = os.stat(root)
@@ -388,9 +323,49 @@ def current():
     except OSError:  # no update yet
         state = None
     kept = _CURRENT.get(root)
-    if kept is None or kept[0] != state:
-        kept = _CURRENT[root] = (state, Lists.load(BUNDLED_DIR, root))
-    return kept[1]
+    if not failure_wait.due(kept, state):
+        return kept.lists
+    if not _READING.acquire(blocking=kept is None or kept.state != state):
+        return kept.lists  # another call is reading it again
+    try:  # as the call before this one left it
+        return _read(root, state, kept) if failure_wait.due(kept := _CURRENT.get(root), state) else kept.lists
+    finally:
+        _READING.release()
+
+
+def _read(root, state, kept):
+    """Read the lists for this state of the folder, keep them (_CURRENT) and give them."""
+    same, now = kept is not None and kept.state == state, failure_wait.clock()
+    try:
+        fresh = Lists.load(BUNDLED_DIR, root, kept and kept.lists)
+    except (ListsError, OSError, MemoryError) as error:  # the folder could not be listed, or the release's lists read
+        fresh = kept.lists if kept else _bundled(BUNDLED_DIR)  # a run's first read: the release's lists, if they read
+        said = "the lists in use stay" if kept else "the release's lists are used for now"
+        mine = isinstance(error, Unreadable) or failure_wait.this_computers(error)
+        was, fresh.skipped, fresh.unread = fresh.skipped, [f"{root}: {str(error) or repr(error)}"], mine
+        if not (same and was == fresh.skipped):  # once a state; this computer's once while it lasts
+            print(f"agentcake: {said}, for {fresh.skipped[0]}", file=sys.stderr)
+    if kept and _stays(fresh, kept.lists):
+        kept.lists.skipped, kept.lists.unread = fresh.skipped, fresh.unread
+        fresh = kept.lists
+    early = same and kept.retry_at is not None and now < kept.retry_at  # the read a tick later, before the wait's end
+    wait = (kept.wait if early else failure_wait.after(kept.wait if same else None)) if fresh.unread else None
+    retry_at = (kept.retry_at if early else now + wait) if fresh.unread else None
+    tick_at = None if same or state is None else now + TICK_S  # once, a tick after the first read of a state
+    again_at = min((at for at in (retry_at, tick_at) if at is not None), default=None)
+    _CURRENT[root] = _InUse(state, fresh, again_at, wait, retry_at)
+    return fresh
+
+
+def _stays(fresh, in_use):
+    """Whether the lists in use stay in place of those a read found: the same parse (the release's lists, _bundled; the
+    copy in use, unchanged), or lists that a read which skipped a copy fell back on, which Lists.load ranks below those
+    in use (by build date, ISO; a dated copy before the release's; then by folder, a date), while their copy is still
+    there: once it is gone, what the read found is what a restart would use."""
+    def rank(found):
+        return found.built, found.location != "bundled", found.location
+    return fresh._names is in_use._names or bool(fresh.skipped) and rank(fresh) < rank(in_use) and (
+        in_use.location == "bundled" or os.path.isdir(in_use.location))
 
 
 def reload():

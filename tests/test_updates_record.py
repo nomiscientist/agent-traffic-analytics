@@ -15,6 +15,7 @@ start) would otherwise go online, and on a server download the city database.
 import json
 import os
 import re
+import stat
 import sys
 import unittest
 
@@ -93,6 +94,7 @@ class DamagedRecord(ScratchHome):
         self.assertEqual(updates.read_state(), state)
 
 
+@geo_fixtures.server_only
 class DatabaseTime(ScratchHome):
     def test_a_city_database_whose_download_time_cant_be_read_is_due_and_the_lists_are_still_checked(self):
         folder = geoip.user_folder()
@@ -145,6 +147,7 @@ class Switch(ScratchHome):
         self.assertEqual([fetch.urls for fetch in fetchers.values()], [[], []])
         self.assertIsNone(updates.status(self.cfg())["last"])
 
+    @geo_fixtures.server_only
     def test_a_manual_run_updates_every_part_with_the_setting_off(self):
         c = self.cfg(**SERVER, **{updates.SETTING: False})
         record = updates.run(updates.MANUAL, c, BUNDLED_BUILT + EVERY, list(updates.PARTS), self.fetchers())
@@ -162,6 +165,7 @@ class LockOfAnotherUser(ScratchHome):
         lock = os.path.join(self.home, updates.settings()["lock_file"])
         with open(lock, "w", encoding="utf-8"):
             pass
+        self.addCleanup(os.chmod, lock, stat.S_IMODE(os.stat(lock).st_mode))  # Windows deletes no read-only file
         os.chmod(lock, 0o444)  # protocol: readable by all, writable by none: another user's file, as this one sees it
 
     def test_the_update_still_runs_and_is_recorded(self):

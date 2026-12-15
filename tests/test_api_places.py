@@ -47,6 +47,7 @@ class Places(WebCase):
         return {row["key"]: (row["value"], row["country"], row["agent"] + row["human"]) for row in found}
 
 
+@geo_fixtures.server_only
 class WithTheCityDatabase(Places):
     def setUp(self):
         super().setUp()
@@ -104,6 +105,7 @@ class WithoutTheCityDatabase(Places):
         for name in ADDRESSES:
             self.visit(name)
 
+    @geo_fixtures.server_only
     def test_every_session_is_not_set_and_the_answers_name_the_command(self):
         body = self.get()
         self.assertEqual(contract_problems(body, "web"), [])
@@ -120,6 +122,7 @@ class WithoutTheCityDatabase(Places):
         with windows_stand_in.windows():
             self.assertEqual(places.update_command(), f"{windows_stand_in.PAGE_LAUNCHER} lists update")
 
+    @geo_fixtures.server_only
     def test_once_it_is_downloaded_the_next_sessions_have_places(self):
         geo_fixtures.install(geoip.user_folder())
         self.post(upload(0, T0 + MINUTE_MS, tab="e" * 32), public=True, X_Cake_Client_IP=ADDRESSES["us"])
@@ -131,11 +134,14 @@ class OnThisComputer(Places):
     settings = {}
 
     def test_health_says_there_is_no_source_of_places(self):
+        """Not even with a database: it is the source once the settings are a server's, on a server system (Windows is
+        no server: geoip.server_system)."""
         geo_fixtures.install(geoip.user_folder())
         body = Client().get("/api/health").body
         self.assertEqual((body["places"]["source"], body["places"]["attribution"]), ("none", None))
         config.save_user(public_listen="127.0.0.1:0", trust_lb=True)
-        self.assertEqual(Client().get("/api/health").body["places"]["source"], "database")
+        self.assertEqual(Client().get("/api/health").body["places"]["source"],
+                         "database" if geoip.server_system() else "none")
 
 
 if __name__ == "__main__":

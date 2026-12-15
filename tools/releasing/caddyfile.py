@@ -1,10 +1,12 @@
-"""deploy/Caddyfile's trusted proxies: the address ranges Cloudflare publishes, from the lists that ship with AgentCake.
+"""deploy/Caddyfile's @cloudflare matcher: the address ranges Cloudflare publishes, from the lists AgentCake ships.
 
-The Caddyfile in front of AgentCake (docker-compose.yml, SERVER.md) trusts Cloudflare's proxies, so that a subdomain
-someone sets to Proxied still hands AgentCake the visitor's address (CF-Connecting-IP) instead of Cloudflare's. The
-ranges are never copied by hand. `release.py refresh` writes them into the Caddyfile's trusted_proxies line from the
-lists it has just built, and `release.py build` refuses a commit whose Caddyfile names other ranges than its lists,
-so a release never ships the two apart (release.json "caddyfile": the file, the lists' file and entry, the line).
+The Caddyfile in front of AgentCake (docker-compose.yml, SERVER.md) reads CF-Connecting-IP for a request that comes from
+Cloudflare's proxies, so that a subdomain someone sets to Proxied still hands AgentCake the visitor's address instead of
+Cloudflare's. It does so in AgentCake's site alone (a remote_ip matcher), never as global options (trusted_proxies),
+which would make every other site of the same Caddy believe the header too. The ranges are never copied by hand.
+`release.py refresh` writes them into the matcher's remote_ip line from the lists it has just built, and
+`release.py build` refuses a commit whose Caddyfile names other ranges than its lists, so a release never ships the
+two apart (release.json "caddyfile": the file, the lists' file and entry, the line).
 
     ranges(tree, settings)    the entry's ranges in the lists, IPv4 then IPv6, in the lists' order
     named(tree, settings)     the ranges the Caddyfile's line names
@@ -42,7 +44,7 @@ def ranges(tree, settings):
 
 
 def _lines(tree, settings):
-    """The Caddyfile's lines, and the index of its one trusted_proxies line."""
+    """The Caddyfile's lines, and the index of its one line that names the ranges."""
     rules = _rules(settings)
     try:
         with open(_path(tree, rules["file"]), encoding="utf-8", newline="") as f:
@@ -79,6 +81,6 @@ def refresh(tree, settings):
 def check(tree, settings):
     rules = _rules(settings)
     if named(tree, settings) != ranges(tree, settings):
-        raise ReleaseError(f"{rules['file']} trusts other ranges than {rules['ranges_file']} has for "
+        raise ReleaseError(f"{rules['file']} names other ranges than {rules['ranges_file']} has for "
                            f"{rules['range_id']!r}: run `python3 -I tools/release.py refresh`, review and commit the "
                            "result, then build again")
